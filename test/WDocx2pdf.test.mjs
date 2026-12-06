@@ -658,20 +658,28 @@ describe('WDocx2pdf when cv.exe fails internally', function() {
         })
     }
 
-    it('removes both temp files also when the converted PDF can not be copied to fpOut (fpOut is an existing folder): rejects, no temp file, the folder is untouched', async function() {
+    it('removes both temp files also when the converted PDF can not be written to fpOut (read-only fpOut): rejects an Error, keeps the old fpOut, no temp file', async function() {
         this.timeout(180000)
         let iw = watch.lines.length
-        let fpIn = writeDocx(path.join(fdTmp, 'out-is-folder.docx'), { title: 'Word fail out folder', pages: 1 })
-        let fpOut = path.join(fdOut, 'out-is-folder.pdf')
-        fs.mkdirSync(fpOut)
+        let fpIn = writeDocx(path.join(fdTmp, 'out-read-only.docx'), { title: 'Word fail out read only', pages: 1 })
+        let fpOut = path.join(fdOut, 'out-read-only.pdf')
+        fs.writeFileSync(fpOut, 'STALE-OLD-CONTENT')
+        fs.chmodSync(fpOut, 0o444)
 
-        let r = await conv(fpIn, fpOut)
+        let r = null
+        try {
+            r = await conv(fpIn, fpOut)
+        }
+        finally {
+            fs.chmodSync(fpOut, 0o666)
+        }
 
-        //規格①: 轉檔成功後複製至fpOut失敗(fpOut為資料夾), 此時輸出暫存檔已存在; reject之值為複製之錯誤(型態同改前, 非[E_CONVERT_FAILED])
+        //規格①(R-CONVERT-WRITE-01): 轉檔成功後寫出至fpOut失敗, 此時輸出暫存檔已存在; reject固定訊息之Error(非[E_CONVERT_FAILED]), 既有fpOut維持原內容
         assert.strict.equal(r.ok, false, `resolved [${r.v}]`)
-        assert.strict.equal(Boolean(r.v), true)
-        assert.strict.equal(fs.statSync(fpOut).isDirectory(), true)
-        assert.strict.deepEqual([], fs.readdirSync(fpOut))
+        assert.strict.equal(r.v instanceof Error, true, String(r.v))
+        assert.strict.equal(r.v.message, 'failed to write fpOut')
+        assert.strict.equal(fs.readFileSync(fpOut, 'utf8'), 'STALE-OLD-CONTENT')
+        assert.strict.deepEqual([], fs.readdirSync(fdOut).filter((v) => v.endsWith('.tmp')))
 
         //規格②: 輸入複本與輸出暫存皆清除
         assert.strict.deepEqual([], tempFiles())

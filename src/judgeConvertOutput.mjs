@@ -1,5 +1,6 @@
 import fs from 'fs'
 import isestr from 'wsemi/src/isestr.mjs'
+import sep from 'wsemi/src/sep.mjs'
 
 
 //cv.exe(srcPython/cv.py之run)不論成敗離開碼皆為0, 成敗只能依輸出(stdout與stderr合併之字串)判定. 輸出之形態(實測自真Word):
@@ -55,7 +56,7 @@ function parseErrDict(line) {
 //判準為fail-closed: 輸出中任一行為失敗標記(以`error:`開頭, 或為cv.py之錯誤字典)視為失敗(即使同時有`success`行), 原因取輸出順序之第一個失敗標記; 無失敗標記時須有整行為`success`之行才視為成功; 其餘(空輸出, 未知輸出, 非字串)一律視為失敗
 //失敗訊息為`[E_CONVERT_FAILED] 原因`, 原因取自`error:`之後之文字或錯誤字典之message(Word之診斷), 無原因文字時為固定說明, 不回顯其餘輸出內容(含輸入路徑)
 function judgeConvertOutput(out) {
-    let lines = isestr(out) ? out.split(/\r?\n/).map((v) => v.trim()) : []
+    let lines = sep(out, '\n') //各行去頭尾空白(含CR)並略去空行; 非字串回[]
 
     //失敗標記, 依輸出順序取第一個
     for (let line of lines) {

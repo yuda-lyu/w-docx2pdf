@@ -47,20 +47,42 @@ test()
     })
 ```
 
+## 輸入參數
+
+所有檢查於呼叫當下完成,先於建立資料夾、複製檔案、下載與起轉檔程式;不通過即 reject 說明字串(只含參數名與規則,不含傳入之值).相對路徑以呼叫當下之工作目錄固定為絕對路徑,轉檔期間工作目錄改變不影響落點.
+
+| 參數 | 接受 | 不通過時之字串 |
+|---|---|---|
+| `fpIn` | 非空白字串,指向既存之檔案(連結不算) | `invalid fpIn: must be a non-empty string`(或 `… non-blank string`、`must not contain a NUL character`);`invalid fpIn: must be an existing file` |
+| `fpOut` | 非空白字串;不以 `/` 或 `\` 結尾,最末段為合法之 Windows 檔名(不為 `.`、`..`,尾端非點或空白,不含 `<>:"|?*` 與控制字元,非保留裝置名如 `nul.pdf`);不得為裝置命名空間寫法(`\\.\…`,含具名管道;`\\?\` 起首而非磁碟或 UNC 者,如磁碟區 GUID);不得為 `fpIn` 或位於 `fpIn` 之下,已存在者亦不得為 `fpIn` 之別名(同一檔);已存在時須為一般檔案(不可為資料夾或連結) | 同上之空值訊息;`invalid fpOut: must be a file path`;`invalid fpOut: must not be fpIn or a path under it`;`invalid fpOut: must be a file or not exist` |
+| `opt` | `undefined`、`null` 或一般物件 | `invalid opt: must be a readable object` |
+| `opt.mode` | `'MicrosoftOffice'`(預設)、`'LibreOffice'`;其他值視為未給 | — |
+| `opt.fdTemp` | 非空白字串(預設 `'./_convertTempPdf'`);給了而無效即拒,不改用預設 | `invalid opt.fdTemp: must be a non-blank string` 等 |
+| `opt.fpExeLibreOffice` | 僅 `mode='LibreOffice'` 時讀取;非空白字串且為既存之檔案;給了而無效即拒 | `invalid opt.fpExeLibreOffice: must be an existing file` 等 |
+
+**`fpOut` 與 `fpIn` 同一檔之判定分兩層**(轉檔成功後之寫出會以 pdf 取代 `fpOut`,為同一檔即毀掉原 docx,故於入口、先於任何副作用拒收):
+
+1. **路徑字串**:兩者絕對化後比對,大小寫、`/` 與 `\`、`.`／`..` 段、`\\?\` 寫法視為同一路徑;`fpOut` 位於 `fpIn` 之下者亦拒.
+2. **檔案身分**:`fpOut` 已存在時,再比對兩者之檔案身分(跟隨連結之磁碟區序號與檔案索引).以 UNC 管理分享(`\\localhost\C$\…`、`\\127.0.0.1\C$\…`)、8.3 短名、經 junction 到達之路徑、硬連結等**任何別名**指向 `fpIn` 者(實測 UNC、8.3 短名、junction 於舊版皆使 `fpIn` 被取代),一律於入口拒收;符號連結依同一判定(本機因權限未能建立,未實測).
+
+限制:`fpOut` 尚不存在時只有第 1 層可判(不存在之名稱不可能是既存 `fpIn` 之別名);檔案系統不提供檔案索引(索引為 0)或讀不到時第 2 層不判;磁碟區層級之複本(陰影複本、整顆複製之磁碟)可能識別碼相同而內容不同,此時視為同一檔;檢查與寫出之間 `fpOut` 才被換成別名(競爭)不在防護內.
+
 ## 轉檔失敗之回報
 
 `WDocx2pdf()` 成功時 resolve `'ok'`;失敗時 reject,型態如下(判斷失敗原因請用字串前綴或 `code`,不要比對完整訊息):
 
 | 情形 | reject 之值 |
 |---|---|
-| 非 Windows、`fpIn` 不存在、`opt.fpExeLibreOffice` 不存在 | 說明字串 |
+| 非 Windows、參數檢測不通過(見〈輸入參數〉) | 說明字串 |
 | `mode='MicrosoftOffice'` 取不到 `cv.exe` | 字串 `[code] 訊息`(code 取自 `ensureBins()`,如 `[E_OFFLINE_MISSING] …`,見〈外部執行檔〉;離線缺檔之字串只含檔名與固定說明,不含路徑與 sha256,放置位置自 `ensureBins()` 之 `err.missing[]` 取得;舊版為 Error 物件) |
 | 轉檔程式無法執行或離開碼非 0 | `execProcess` 之訊息字串(如 `code[N]:\n...`) |
 | 轉檔失敗(輸入非 docx、docx 損毀、Word 無法開啟等) | 字串 `[E_CONVERT_FAILED] 原因`;`mode='MicrosoftOffice'` 時原因為 Word 之診斷(已依系統字碼頁解碼,不回顯輸入或輸出路徑,但 Word 之診斷可能自行含檔名) |
 | 轉檔程式報成功卻未產生輸出檔(或為空檔) | 字串 `[E_CONVERT_FAILED] output file was not generated or is empty` |
-| 轉檔成功但複製至 `fpOut` 失敗(如 `fpOut` 為既有資料夾) | fs 之錯誤物件 |
+| 建立 `opt.fdTemp`、複製輸入至其內、寫出至 `fpOut` 失敗 | `Error` 物件,`message` 固定為 `failed to create the temp folder`、`failed to copy the input file to the temp folder`、`failed to write fpOut`;系統錯誤碼(如 `EPERM`、`EBUSY`、`ENOENT`)在 `code` |
 
-- 轉檔失敗時不會產生或覆蓋 `fpOut`;各情形(含失敗)皆清除本次於 `opt.fdTemp` 內之輸入複本與輸出暫存檔,不刪 `opt.fdTemp` 資料夾本身,不動他次呼叫之暫存檔.
+- 任何失敗皆不產生或覆蓋 `fpOut`(寫出採「同資料夾暫存檔後改名」之原子取代,失敗時既有 `fpOut` 維持原內容);各情形(含失敗)皆清除本次於 `opt.fdTemp` 內之輸入複本與輸出暫存檔,不刪 `opt.fdTemp` 資料夾本身,不動他次呼叫之暫存檔.
+- `fpOut` 之上層資料夾不存在時自動建立.`fpOut` 為唯讀,或正被其他程式開著(如 PDF 閱讀器)時回報 `failed to write fpOut` 而不覆蓋;`fpOut` 之檔名(含副檔名)超過約 225 字元者寫出會失敗(寫出時先於同資料夾建立 `<檔名>.<序號>.tmp`,檔名上限為 255 字元).
+- **Breaking changes(下一版)**:①參數檢測之訊息改為固定詞彙(原 `fpIn[…] does not exist`、`opt.fpExeLibreOffice[…] does not exist` 帶有傳入之值);②`fpOut` 與 `fpIn` 同一檔(含以 UNC 管理分享、8.3 短名、junction、硬連結等別名到達 `fpIn` 之既有 `fpOut`)、`fpOut` 非可寫入之檔案路徑、為既有資料夾或既有之連結,改於呼叫當下即 reject 說明字串(原:同一檔時會刪除原 docx,UNC、8.3 短名、junction 之別名亦然;硬連結只取代該名稱而不毀 `fpIn`,現亦拒收;資料夾於轉完才回 fs 錯誤;檔案之符號連結會經連結寫入其指向);`fpOut` 為本機具名管道(`\\.\pipe\…`)者亦拒收(原可寫入);③`opt.fdTemp`、`opt.fpExeLibreOffice` 給了而無效(如 `''`、非字串)即 reject,不再改用預設;`opt` 非一般物件亦 reject;④寫出失敗之 reject 改為固定訊息之 `Error`(原為帶路徑之 fs 錯誤物件);唯讀之既有 `fpOut` 原本會被覆蓋,現回報失敗.成功時之回傳值與輸出內容不變.
 - **Breaking changes(2026-11-11)**:`mode='MicrosoftOffice'` 轉檔失敗原本 reject 固定字串 `can not convert`(Word 之錯誤原因遺失),現改為 `[E_CONVERT_FAILED] 原因`;兩種模式「未產生輸出檔」之固定字串亦由 `can not convert` 改為 `[E_CONVERT_FAILED] output file was not generated or is empty`.以字串比對 `can not convert` 判斷失敗者,請改以前綴 `[E_CONVERT_FAILED]` 判斷.成功時之回傳值與輸出內容不變.
 - 轉檔失敗原本會在 `fdTemp`(預設為工作目錄下之 `./_convertTempPdf`)留下一份輸入文件之複本,現已清除.
 

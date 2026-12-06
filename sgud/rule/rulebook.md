@@ -2,7 +2,7 @@
 
 ## 1. 外部執行檔之存放、下載、校驗與離線(2026-10-28 導入)
 
-- **正本規格**:`C:\opensrcOper\dspec\外部執行檔之存放下載校驗與離線.md`(本節只摘要並指回,條號 S／M／D／O／E／T 皆依該規格;規格變動以其為準).
+- **正本規格**:主控之跨套件規格〈外部執行檔之存放下載校驗與離線〉(本節只摘要並指回,條號 S／M／D／O／E／T 皆依該規格;規格變動以其為準).
 - **本套件類別**:主控帳本 G10 之 **B 類**(原自主幹 `src/cv.exe` 直連下載、無校驗)→ 改為**釘選模式**(`mode: "pinned"`).
 
 ### 1.1 規則
@@ -22,7 +22,7 @@
 ### 1.2 站點全集與盤點
 
 - 下載／取用執行檔之站點:改造前 `src/downloadFiles.mjs:18`(`fsDownloadFile` 直連)、`scripts/install.mjs:21`(postinstall)、`src/autoDownloadFiles.mjs:68`(併發共用 Promise)、`src/WDocx2pdf.mjs:120`(取路徑);改造後僅 `src/ensureBins.mjs`(唯一轉呼叫點)與其使用處 `src/WDocx2pdf.mjs`、`src/autoDownloadFiles.mjs`.
-- 盤點指令:`node C:/opensrcOper/tools/scan-bins.mjs --only w-docx2pdf`(應為 `OK`);`Grep` 搜 `src/` 之 `fsDownloadFile\b|postinstall|raw/refs/heads` 應無命中(註解除外).
+- 盤點指令:主控之 `scan-bins` 盤點工具,以 `--only w-docx2pdf` 執行(應為 `OK`);`Grep` 搜 `src/` 之 `fsDownloadFile\b|postinstall|raw/refs/heads` 應無命中(註解除外).
 
 ### 1.3 測試對照(規格 §8)
 
@@ -53,7 +53,7 @@
 | R-WORD-01 | 取得 Word 一律 `win32com.client.DispatchEx('Word.Application')`(CoCreateInstanceEx,每次另起 WINWORD).**不得**用 `Dispatch`(含經第三方套件之 `Dispatch`) | `srcPython/cv.py` 之 `docxToPdf` | 〈Word instance isolation〉①②④ |
 | R-WORD-02 | 只結束自己之實例:收尾一律經 `closeOwnWord`——關閉本行程之文件(關閉失敗者仍屬本行程,以 COM 物件身分比對,不以路徑),再以 `countOtherDocs` 盤點實例內非本行程之文件(含受保護檢視之 `ProtectedViewWindows`);有他人文件**或無法判定**(有界重試 10×0.5 秒後)時**不 Quit**(stderr 印 `Word instance is kept since …`),實例已不存在(RPC 斷線類錯誤)則不再動作,否則 `Quit(0)`.why:`DispatchEx` 所建之實例仍登錄於 ROT,他行程之 `Dispatch` 可連上並於其中開文件(範本實測);寧可留下實例,不關他人之文件.限制:盤點與 Quit 之間他人仍可連入;他人取用本行程已開之同一文件物件時,本行程之 Close 仍會關掉它 | `closeOwnWord`,`countOtherDocs` | ④ |
 | R-WORD-03 | 例外路徑不殘留:`Visible`/`DisplayAlerts` 之設定與轉檔同在 `try` 內,任何例外(含開檔失敗、另存失敗)皆經 `finally` 之 `closeOwnWord`(原寫法例外時不關文件亦不 Quit,殘留 WINWORD) | `docxToPdf` | ③(a)(b) |
-| R-WORD-04 | 輸入檔以唯讀開啟 `Documents.Open(fpIn, False, True)`(位置參數依序為 FileName,ConfirmConversions,ReadOnly);轉檔器只 `SaveAs` 至 pdf.why:各轉檔各一個實例,兩轉檔以可寫方式同開同一檔時,後開者跳出「檔案使用中」對話框(可見)而停住(範本實測).範本之「輸出即輸入須可寫」例外**本套件不適用**:輸出為 `.pdf`、輸入為 `.docx`,`resolvePaths` 已驗副檔名,兩者不可能同路徑,故無 `isSamePath`.限制:唯讀只解鎖檔情境,密碼、修復、安全警告等互動仍可能出現(改前即有) | `docxToPdf` | ②(同一輸入檔同時被兩個轉檔器開啟,無可見視窗、輸入檔位元不變、無 `~$` 擁有者檔) |
+| R-WORD-04 | 輸入檔以唯讀開啟 `Documents.Open(fpIn, False, True)`(位置參數依序為 FileName,ConfirmConversions,ReadOnly);轉檔器只 `SaveAs` 至 pdf.why:各轉檔各一個實例,兩轉檔以可寫方式同開同一檔時,後開者跳出「檔案使用中」對話框(可見)而停住(範本實測).範本之「輸出即輸入須可寫」例外**本套件不適用**:輸出為 `.pdf`、輸入為 `.docx`,`resolvePaths` 已驗副檔名,兩者不可能同路徑,故無 `isSamePath`(此指 `cv.exe` 收到之暫存檔;使用者之 `fpOut` 與 `fpIn` 同檔由 R-INPUT-02 拒收).限制:唯讀只解鎖檔情境,密碼、修復、安全警告等互動仍可能出現(改前即有) | `docxToPdf` | ②(同一輸入檔同時被兩個轉檔器開啟,無可見視窗、輸入檔位元不變、無 `~$` 擁有者檔) |
 | R-WORD-05 | 不開可見視窗:`app.Visible = False`,`app.DisplayAlerts = False`(原寫法未設,密碼等提示會卡在隱藏之 Word);測試中扮演他行程之 Word 亦一律隱藏 | `docxToPdf`,`test/tools/wordInstance.mjs` | 全組(`assertNoVisible`) |
 | R-WORD-06 | 轉出內容與 `docx2pdf` 0.1.8 單檔模式等價:`Documents.Open` 後 `doc.SaveAs(fpOut, FileFormat=17)`(wdFormatPDF,仍用 `SaveAs`,不改 `SaveAs2`/`ExportAsFixedFormat`),`doc.Close(0)`;`resolvePaths` 沿用其規則(輸入須 `.docx`,輸出為資料夾則存 `<輸入檔名>.pdf`、否則須 `.pdf`、為空則存輸入檔旁);**不含**其資料夾批次轉檔(本套件呼叫端恆給單一檔案,輸入為資料夾即例外).轉檔例外時印出錯誤字典(含 `traceback` 鍵)、其後仍印 `success` 並以離開碼 0 結束(此行為不變),由 `WDocx2pdf.mjs` 依輸出判定為轉檔失敗(R-CONVERT-RESULT-02,2026-11-11 起;原僅以輸出檔是否存在判定並 reject 固定字串 `can not convert`) | `resolvePaths`,`docxToPdf`,`cv` | L3 輸出等價(頁數、頁尺寸、各頁文字、字型);③ |
 
@@ -78,7 +78,7 @@ git grep -n "docx2pdf" -- srcPython/cv.py
 | R-CONVERT-RESULT-01 | 單一擁有者:轉檔成敗之判定只在 `src/judgeConvertOutput.mjs`(`judgeConvertOutput` 判輸出、`judgeConvertFile` 判輸出檔);失敗碼 `E_CONVERT_FAILED` 與格式 `[E_CONVERT_FAILED] 原因` 僅其 `failMsg` 一處;他處不得另寫判定或失敗字串 | `src/judgeConvertOutput.mjs`;使用處 `src/WDocx2pdf.mjs` | `test/unit-judgeConvertOutput.test.mjs` |
 | R-CONVERT-RESULT-02 | 失敗通道(MicrosoftOffice):`cv.exe` 不論成敗離開碼皆 0,`execProcess` 不 reject,成敗只能依輸出判定.輸出(stdout 與 stderr 合併,`codeCmd: 'auto'` 解碼)之形態(實測自真 Word):首行為輸入參數字典之回顯(含輸入路徑,不得回顯);成功再印 `success`;**轉檔例外**(輸入非 docx、損毀 docx)由 `cv.py` 之 `cv()` 吞掉,印錯誤字典單行 `{'type': ..., 'message': '...', 'traceback': [...]}` 且**其後仍印 `success`**(無 `error:` 行);外層失敗(argv、base64、JSON、編碼)印 `error: <原因>`.判準 fail-closed:依輸出順序取第一個失敗標記(`error:` 行或錯誤字典行)為失敗,原因為 `error:` 後文字或字典之 `message`(Python repr 還原);無失敗標記時須有整行為 `success` 才成功;空輸出、未知輸出、非字串一律失敗;失敗訊息不回顯其餘輸出(含路徑).stderr 之 `Word instance is kept since …`(R-WORD-02)不影響判定 | `judgeConvertOutput`;`src/WDocx2pdf.mjs` 之 `execProcess(prog, b64Input, { codeCmd: 'auto' })` | 單元(錯誤字典、`error:`、fail-closed、repr 還原);〈when cv.exe fails internally〉非 docx、損毀 docx(真 Word:訊息含 Word 診斷、無 U+FFFD、不含路徑) |
 | R-CONVERT-RESULT-03 | 判成功後仍驗輸出暫存檔(存在、為檔案、大小 > 0),否則 `[E_CONVERT_FAILED] output file was not generated or is empty`(固定說明,不回顯路徑);MicrosoftOffice 與 LibreOffice 兩模式共用 | `judgeConvertFile`;`src/WDocx2pdf.mjs` | 單元 `judgeConvertFile`;`unit-WDocx2pdfTemp`(LibreOffice 假啟動檔離開碼 0 且無輸出) |
-| R-CONVERT-RESULT-04 | reject 型態:取不到 `cv.exe` 為字串 `[code] message`(`ensureBins` 帶 `code` 之 Error 轉成;同 w-docx-split、w-html2docx、w-docx2html;主控 2026-11-11 裁示,回饋 #4、#7);轉檔程式離開碼非 0 為 `execProcess` 之 `code[N]:…`;輸出複製失敗為 fs 錯誤物件;參數檢測為說明字串.JSDoc `@returns` 與 README〈轉檔失敗之回報〉須同步.**離線缺檔之字串不帶路徑與 sha256**(V20,2026-11-18):wsemi 之訊息指向錯誤物件之 `missing` 欄位而字串無此欄位,故 `E_OFFLINE_MISSING` 之字串由包裝自組為 `[E_OFFLINE_MISSING] offline: cv.exe is not in the cache or the mirror; …call ensureBins() … read the err.missing[]…`,其他錯誤碼沿用 wsemi 之訊息 | `src/WDocx2pdf.mjs` | 〈when cv.exe fails internally〉(`fpOut` 為資料夾);`unit-WDocx2pdfTemp`(`E_OFFLINE_MISSING` 字串:含檔名與說明、不含 sha256 與路徑,並以 `WDocx2pdf.ensureBins()` 之 `err.missing[]` 驗放置位置) |
+| R-CONVERT-RESULT-04 | reject 型態:取不到 `cv.exe` 為字串 `[code] message`(`ensureBins` 帶 `code` 之 Error 轉成;同 w-docx-split、w-html2docx、w-docx2html;主控 2026-11-11 裁示,回饋 #4、#7);轉檔程式離開碼非 0 為 `execProcess` 之 `code[N]:…`;暫存夾、輸入複本、輸出寫出之檔案操作失敗為固定訊息之 `Error`(R-CONVERT-WRITE-01);參數檢測為說明字串(R-INPUT).JSDoc `@returns` 與 README〈轉檔失敗之回報〉須同步.**離線缺檔之字串不帶路徑與 sha256**(V20,2026-11-18):wsemi 之訊息指向錯誤物件之 `missing` 欄位而字串無此欄位,故 `E_OFFLINE_MISSING` 之字串由包裝自組為 `[E_OFFLINE_MISSING] offline: cv.exe is not in the cache or the mirror; …call ensureBins() … read the err.missing[]…`,其他錯誤碼沿用 wsemi 之訊息 | `src/WDocx2pdf.mjs` | 〈when cv.exe fails internally〉(`fpOut` 為資料夾);`unit-WDocx2pdfTemp`(`E_OFFLINE_MISSING` 字串:含檔名與說明、不含 sha256 與路徑,並以 `WDocx2pdf.ensureBins()` 之 `err.missing[]` 驗放置位置) |
 | R-CONVERT-TEMP-01 | 暫存清除:輸入複本 `fpInTemp`(`docx2pdf_<id>.docx`)與輸出暫存 `fpOutTemp`(`docx2pdf_<id>.pdf`)僅本次呼叫擁有(檔名含 id),任何返回路徑(成功、取不到 `cv.exe` 而拋出、各 reject)皆於 `finally` 清除;**不刪 `fdTemp` 資料夾本身**(可能為呼叫端共用),**不動他次呼叫之暫存檔**(不得以前綴掃刪);`fsDeleteFile` 不拋錯、檔不存在視為成功 | `src/WDocx2pdf.mjs` 之 `try … finally` | 〈when cv.exe fails internally〉(失敗後 `fdTemp` 只剩他次暫存檔;`fpOut` 為資料夾時輸出暫存亦清除;其後正常 docx 無殘留);`unit-WDocx2pdfTemp`(取不到 `cv.exe`、LibreOffice 兩失敗路徑、他次暫存檔與資料夾保留) |
 
 盤點指令:
@@ -91,7 +91,20 @@ git grep -n "fsDeleteFile(fpInTemp)\|fsDeleteFile(fpOutTemp)" -- src
 
 判準:`execProcess(` 之站點全集為 `src/WDocx2pdf.mjs` 兩處——MicrosoftOffice(取輸出並經 `judgeConvertOutput` 判定)與 LibreOffice(離開碼判定),兩者其後皆經 `judgeConvertFile`;`E_CONVERT_FAILED` 在程式碼中只在 `src/judgeConvertOutput.mjs`(`src/WDocx2pdf.mjs` 之 JSDoc `@returns` 說明文字除外);`can not convert` 在 `src/` 無命中(README 之 Breaking changes 說明除外);暫存檔刪除只在 `finally`.新增任何起轉檔程式之站點,須同步補判定與清除.
 
-已知限制:①錯誤字典之 `message` 取自 Word,Word 之診斷可能自行含檔名(輸入暫存檔名 `docx2pdf_<id>.docx`,不含使用者原路徑);②LibreOffice 本機未裝,其失敗路徑以假啟動檔(`node.exe` 離開碼非 0、Git 附 `true.exe` 離開碼 0 無輸出,後者本機無則略過)驗證暫存清除,非真 LibreOffice;③LibreOffice 之 `execProcess` 未加 `codeCmd: 'auto'`(本規則範圍為 MicrosoftOffice);④既有行為未改:轉檔成功後 `fsDeleteFile(fpOut)` 先刪既有輸出檔再複製,複製失敗時既有 `fpOut` 已被刪;⑤`cv.exe` 之成敗信號有兩種形態(錯誤字典＋`success`、`error:`)係轉檔器現況(本輪不重建 exe),見回饋 #5.
+已知限制:①錯誤字典之 `message` 取自 Word,Word 之診斷可能自行含檔名(輸入暫存檔名 `docx2pdf_<id>.docx`,不含使用者原路徑);②LibreOffice 本機未裝,其失敗路徑以假啟動檔(`node.exe` 離開碼非 0、Git 附 `true.exe` 離開碼 0 無輸出,後者本機無則略過)與替身轉檔器(`test/tools/fakeSoffice.mjs`)驗證,非真 LibreOffice;③LibreOffice 之 `execProcess` 未加 `codeCmd: 'auto'`(本規則範圍為 MicrosoftOffice);④(2026-12-06 已解除)原「轉檔成功後先刪既有 `fpOut` 再複製,複製失敗時舊檔已失」改由 R-CONVERT-WRITE-01 之原子取代;⑤`cv.exe` 之成敗信號有兩種形態(錯誤字典＋`success`、`error:`)係轉檔器現況(本輪不重建 exe),見回饋 #5.
+
+### 3.1 R-CONVERT-WRITE 寫出與檔案操作之成敗(2026-12-06 導入)
+
+來源:主控排程第 916 項(下游盤查 DP3～DP5、DP7).原 `fsCreateFolder`、`fsCopyFile` 之結果不檢查(失敗後仍起轉檔程式,以誤導之 `E_CONVERT_FAILED` 收場);寫出為「`fsDeleteFile(fpOut)` 再 `fsCopyFile`」,複製失敗時舊輸出已失.
+
+| 編號 | 規則 | 站點 | 測試 |
+|---|---|---|---|
+| R-CONVERT-WRITE-01 | wsemi 檔案函數之結果一律檢查:建 `fdTemp`、複製輸入至暫存、寫出至 `fpOut` 三站經 `chkFsResult`,失敗 reject `Error`(固定訊息 `failed to create the temp folder`、`failed to copy the input file to the temp folder`、`failed to write fpOut`,系統錯誤碼在 `code`;不帶路徑).例外:`finally` 之 `fsDeleteFile`(清除本次暫存)失敗不覆蓋原結果.`fdTemp` 已是資料夾(含 junction 等連結資料夾,`isDirFollow`)者不呼叫 `fsCreateFolder`(其對連結資料夾回 error) | `src/WDocx2pdf.mjs` | `test/unit-WDocx2pdfInput.test.mjs`〈temp folder, input copy and output write〉 |
+| R-CONVERT-WRITE-02 | 寫出至 `fpOut` 只用 `fsCopyFileSafe`(原子取代:同資料夾暫存檔後改名;任何失敗 `fpOut` 維持原內容;目標為資料夾、連結、特殊項目拒收;上層不存在自動建立).不得先刪 `fpOut`,不得以 `fsCopyFile` 直接覆寫 | `src/WDocx2pdf.mjs` | 同上(唯讀 `fpOut`、輸出暫存讀不到);`test/WDocx2pdf.test.mjs`〈read-only fpOut〉(真 Word) |
+
+盤點指令:`git grep -n "fsCreateFolder(\|fsCopyFile(\|fsCopyFileSafe(\|fsDeleteFile(" -- src/WDocx2pdf.mjs`.判準:`fsCreateFolder`、`fsCopyFile`、`fsCopyFileSafe` 各一站且皆包在 `chkFsResult` 內;`fsDeleteFile` 只在 `finally` 對本次之兩個暫存檔;無 `fsDeleteFile(fpOut)`.
+
+已知限制:①`fpOut` 為唯讀或正被其他行程開著(即使只讀、含 share delete)時改名失敗,回 `failed to write fpOut`(唯讀檔原本會被覆蓋);②暫存檔名為 `<fpOut>.<pid>-<時間>-<亂數>.tmp`,`fpOut` 之檔名超過約 225 字元者寫出失敗(原 `fsCopyFile` 可寫;屬 wsemi `fsCopyFileSafe` 之行為,見回饋);③`fpOut` 原為他檔之硬連結者,改名只取代該名稱,他連結維持舊內容(同原寫法之結果).
 
 ## 4. 測試補充
 
@@ -99,3 +112,34 @@ git grep -n "fsDeleteFile(fpInTemp)\|fsDeleteFile(fpOutTemp)" -- src
 - 該組以 `test/tools/binEnv.mjs` 之 `setBinEnv(tag)` 取得 `cv.exe`(`bin/` 實檔放入 `test/_tmp/<tag>/mirror/`,設 `W_BIN_*`,不連外網);暫存 docx 與輸出放 `test/_tmp/WDocx2pdf-word/`,測完由 `after` 刪除.
 - 〈WDocx2pdf when cv.exe fails internally〉(真 Word 4 案,R-CONVERT-RESULT/TEMP)同樣須在**無其他 WINWORD** 時執行(有則整組略過並印出原因);開檔失敗案先起可見視窗看門狗(`startVisibleWordWatch`),`after` 同〈Word instance isolation〉收尾(只結束本組新出現之自動化 Word,並一律清除指向 repo 內檔案之 Word 停用項目後記錄).暫存與輸出放 `test/_tmp/WDocx2pdf-fail/`,測完由 `after` 刪除;模擬「他次呼叫之暫存檔」的 decoy 檔由 `afterEach` 移除,免前案失敗連帶影響後案.不需 Word 之清除測試與判定函數測試為 `test/unit-WDocx2pdfTemp.test.mjs`、`test/unit-judgeConvertOutput.test.mjs`(可與他檔並行);假啟動檔不可用 `cmd.exe`(其對未知引數進入互動模式等 stdin 而懸置,逾時後孤兒行程使 mocha 不結束),失敗用 `process.execPath`(對 `--headless` 以離開碼 9 結束).
 - 收尾以 `killNewAutomationWords` 只結束本組新出現之自動化 Word;以 `clearDisabledItems` 清除指向 repo 內檔案之 Word 停用項目(before 於略過判定之後一次;after 只在有強制結束時)——強制結束開著文件之 Word 後,Word 將該文件列入 `HKCU\Software\Microsoft\Office\16.0\Word\Resiliency\DisabledItems`,之後開該檔即跳出可見訊息框(範本實測).測試是否可自動刪除使用者登錄中指向 repo 之停用項目,沿範本待主控裁示.
+
+## 5. R-INPUT 入口檢測(2026-12-06 導入)
+
+來源:主控排程第 916 項(下游盤查 H2、DP1、DP2;跨套件規格〈輸入參數之檢測機制〉).H2:原 `fpOut` 與 `fpIn` 為同一檔時,轉暫存複本成功後 `fsDeleteFile(fpOut)` 刪掉原 docx 再以 pdf 覆蓋並回 `'ok'`(不可回復).R-WORD-04 之「兩者不可能同路徑」只及 `cv.py` 收到之暫存檔,不及 JS 層之最後寫出.
+
+單一實作:`src/chkInput.mjs`(內部);`src/WDocx2pdf.mjs` 於任何副作用前呼叫,失敗即 `Promise.reject(字串)`.
+
+| 編號 | 規則 | 訊息 | 測試(`test/unit-WDocx2pdfInput.test.mjs`) |
+|---|---|---|---|
+| R-INPUT-01 | 全部入口檢測先於任何副作用(建資料夾、複製、`ensureBins`、起轉檔程式);失敗通道為 reject 字串,只含參數名與規則,不含傳入之值.`fpIn` 先過 `chkPath(…, { nonBlank: true })` 再 `fsIsFile`(只認實體檔案) | `chkPath` 之訊息;`invalid fpIn: must be an existing file` | 〈rejects an invalid fpIn …〉;各案以「`fdTemp` 未建、替身執行 0 次、`fpIn` 雜湊不變」佐證 |
+| R-INPUT-02 | `fpOut` 不得為 `fpIn`(同一檔)或位於其下,分兩層(兩層皆須在,互為備援,各有只有它抓得到之案):①路徑字串:兩者絕對化後經 `path.toNamespacedPath`,以 `isPathInside(fpIn, fpOut, { includeSelf: true, path })` 判定,不得改為字串 `===`;`fpOut` 不存在時(如 `fpIn` 之下之路徑)只有它可判.②檔案身分(2026-12-06,第 916 項續輪):`fpOut` 已存在者以 `getFileId`(跟隨連結之 `dev:ino`,bigint;取不到或 `ino` 為 0 回 `''`,不判)與 `fpIn` 比對,同一檔即拒——UNC 管理分享、8.3 短名、經 junction 之資料夾、硬連結、符號連結皆是同一檔之別名,路徑字串比對無從得知.不得改為路徑字串、`realpath`、`lstat`;檔案身分以 `statSync(fp, { bigint: true })` 取 | `invalid fpOut: must not be fpIn or a path under it`(兩層同一訊息) | 〈fpOut must not be fpIn〉(12 種寫法 × 兩模式;`fpIn` 之下 5 種寫法);〈fpOut that already exists as another name of fpIn〉(UNC 名稱與位址、8.3、junction 兩向、硬連結兩向、符號連結〔需權限,本機 pending〕、對照案、`getFileId` 單元) |
+| R-INPUT-03 | `fpOut` 須為可寫入之檔案路徑:`chkPath(…, { nonBlank: true })`;不以 `/`、`\` 結尾且最末段通過 `chkPath(basename, 'fpOut', { segment: true })`(拒 `.`、`..`、尾端點或空白、保留裝置名、冒號〔資料流寫法〕等);解析後非裝置命名空間寫法(`reDevicePath`:`\\.\` 起首,或 `\\?\` 起首而非磁碟、非 `UNC\`;與寫出用之 `fsCopyFileSafe` 拒收範圍對齊,免轉完才失敗);已存在者須為一般檔案(`fsExists` 而非 `fsIsFile` 即拒) | `chkPath` 之空值訊息;`invalid fpOut: must be a file path`;`invalid fpOut: must be a file or not exist` | 〈rejects an fpOut that is not a writable file path〉、〈existing folder or folder junction〉 |
+| R-INPUT-04 | opt 經 `getOptReader`:`mode` 以 `rd`(非預期視為未給);`fdTemp`、`fpExeLibreOffice`(決定寫入位置與執行檔)以 `rd.strict` 讀,給了而非可用路徑即拒,`opt` 非一般物件即拒;`fpExeLibreOffice` 僅 `mode='LibreOffice'` 時讀並須為既存之檔案 | `invalid opt: must be a readable object`;`invalid opt.<鍵>: must be a non-blank string`(或 `chkPath` 之訊息);`invalid opt.fpExeLibreOffice: must be an existing file` | 〈opt (R-INPUT-04)〉 |
+| R-INPUT-05 | 通過檢測之 `fpIn`、`fpOut`、`fdTemp`、`fpExeLibreOffice` 於呼叫當下固定為絕對路徑,其後只用固定後之值 | — | 〈relative paths are fixed at call time〉 |
+
+檢測順序:平台 → ①`fpIn` → ②`fpOut` 形式 → ③`fpOut`≠`fpIn` → ④`fpOut` 既存者種類 → ⑤`opt`(`mode` → `fdTemp` → `fpExeLibreOffice`).
+
+盤點指令:`git grep -n "chkInput(\|get(opt\|fsIsFile(\|isPathInside(\|getOptReader(\|getFileId(\|statSync(" -- src`.判準:`chkInput(` 之呼叫只在 `src/WDocx2pdf.mjs` 一處且位於第一個副作用之前;`src/` 無 `get(opt` 讀取;`isPathInside(`、`getOptReader(`、`getFileId(` 只在 `src/chkInput.mjs`(`getFileId(` 兩處:對 `fpOut` 與 `fpIn`);`statSync(` 只在 `getFileId`、`isDirFollow`、`judgeConvertFile`.新增 opt 鍵或位置參數時於 `chkInput` 宣告並補測試.
+
+修前實測(前輪版,替身轉檔器,2026-12-06):UNC 管理分享(`localhost` 與 `127.0.0.1`,`fpOut` 與 `fpIn` 兩向)、8.3 短名、經 junction 之資料夾(兩向)皆使 `fpIn` 被 pdf 取代(8.3 短名者原檔名消失)並回 `'ok'`;硬連結寫出只取代該名稱,`fpIn` 不變而仍回 `'ok'`;檔案符號連結本機無權限建立,未實測.
+
+已知限制(R-INPUT-02):①`fpOut` 不存在時只有路徑字串可判(不存在之名稱不可能是既存 `fpIn` 之別名);②檔案系統不提供 `ino`(為 0)或 `stat` 失敗時第②層不判;③磁碟區層級之複本(陰影複本、整顆複製之磁碟)可能 `dev:ino` 相同而內容不同,此時視為同一檔而拒;④檢查與寫出之間 `fpOut` 被換成別名(競爭)不在防護內;⑤wsemi 無公開之同一檔判定函數,`getFileId` 為本套件自寫(同 w-docx-split 之 `getFileId`;已列 wsemi 回饋).`fsIsFile` 不跟隨連結,故符號連結之 `fpIn` 視為不存在(原即如此).
+
+## 6. 改動範圍 → 測試檔
+
+| 改動 | 須跑 |
+|---|---|
+| `src/chkInput.mjs`、`src/WDocx2pdf.mjs`、`src/judgeConvertOutput.mjs`、`test/tools/` | 全套 `npm test`(含真 Word;約 1～2 分,經測試鎖) |
+| `src/ensureBins.mjs`、`bin/manifest.json` | `test/unit-ensureBins.test.mjs`、`test/unit-binManifest.test.mjs`、`test/WDocx2pdf.test.mjs` |
+
+不需 Word 者:`test/unit-WDocx2pdfInput.test.mjs`(以 `test/tools/fakeSoffice.mjs` 用 Windows 內建 C# 編譯器產生替身 `soffice.exe`)、`test/unit-WDocx2pdfTemp.test.mjs`、`test/unit-judgeConvertOutput.test.mjs`.

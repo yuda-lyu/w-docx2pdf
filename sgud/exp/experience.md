@@ -1,5 +1,22 @@
 # w-docx2pdf 執行經驗
 
+## 2026-12-06 續輪:`fpOut` 以檔案身分比對 `fpIn`(排程第 916 項,R-INPUT-02 第②層)
+
+- **前輪列為限制之別名,實測皆會毀 `fpIn`**(前輪版＋替身轉檔器,`fpIn` 之 sha256 變、首行成 `%PDF-1.4`):UNC 管理分享(`\\localhost\C$\…`、`\\127.0.0.1\C$\…`,`fpOut`、`fpIn` 兩向)、8.3 短名(原檔名消失,只剩短名)、經 junction 之資料夾(兩向);硬連結只取代 `fpOut` 之名稱,`fpIn` 不變但仍回 `'ok'`.本機環回之管理分享可達(`fs.existsSync` 為真).
+- **做法**:`getFileId`(`statSync(fp, { bigint: true })` 之 `dev:ino`,跟隨連結;`ino` 為 0 或失敗回 `''` 不判),`fpOut` 已存在才有身分可比.依 `fs` 注入(第 2 參數,預設內建)才測得到「`ino` 為 0」「拋錯」「`ino` 超過安全整數」三種,真檔案系統產不出.
+- **兩層互為備援之測法**:身分比對上線後,「`fpOut` 為已存在之別名」皆被它擋下,字串比對層之變異(拿掉、改原字串、不正規化 `\\?\`、不含 `includeSelf`)在一般配置多數存活——補「只有字串比對抓得到」之案(`fpOut` 不存在而位於 `fpIn` 之下,5 種寫法),並以**停用身分比對之配置**(把 `idOut` 固定為 `''`)加 `--grep` 只跑字串比對所屬之案各跑一次變異;`includeSelf` 一項於一般配置仍存活(同一路徑必存在,身分層必擋),於停用配置被殺,是備援關係而非測試缺口.
+- **取 8.3 短名勿經 `cmd` 傳整條中文路徑**:以 `dir /x` 於該夾列出(`cwd` 設該夾),取最末段之 ASCII 短名,再與夾路徑相接.
+- 檔案符號連結需權限(本機無),該案 `this.skip()` 而 pending;`fpOut` 為符號連結時,第②層因跟隨連結而判同一檔,未跟隨者(`fpIn` 之連結)仍由 `fsIsFile` 拒收.
+
+## 2026-12-06 入口檢測與寫出(排程第 916 項,R-INPUT、R-CONVERT-WRITE)
+
+- **指向同一檔之寫法,實測**(夾具上以 `fsCopyFileSafe` 寫入該寫法,看原檔是否被取代):大小寫不同、`\\?\` 前綴、junction、8.3 短名**皆會取代原檔**;尾端加點或空白不會(Node 以 `\\?\` 形式呼叫系統,成為另一個字面檔名),`::$DATA` 寫入失敗.`isPathInside` 對 `\\?\C:\…` 與 `C:\…` 判為不同根而回 false,故兩邊先過 `path.toNamespacedPath`;junction 與 8.3 短名不在其能力內(列限制).
+- **探測 8.3 短名勿經 `cmd` 取得整條短路徑**:中文系統之 `cmd` 輸出為 Big5,以 utf8 讀回即成亂碼路徑,交給會自動建上層資料夾之寫入函數(`fsCopyFileSafe`)就在夾具外建出雜訊資料夾(本輪發生一次,即時刪除).只把**最末段**換成短名(上層沿用長名),寫入前先確認目標存在.
+- **`fsCreateFolder` 對已存在之 junction 資料夾回 error**(`fsIsFolder` 不認連結資料夾):加 `chkFsResult` 前須先以跟隨連結之判定略過,否則把原本可用之 `fdTemp` 設定改壞.
+- **`fsCopyFileSafe` 與就地覆寫之差異**:目標被任何行程開著(含 share delete 之一般開啟)即改名失敗;唯讀目標失敗;檔名超過約 229 字元失敗(暫存名＝完整檔名＋約 25 字元).「就地覆寫」之變異只有「目標被開著時」那一案殺得掉——唯讀與來源讀不到兩案對就地覆寫同樣失敗.
+- **不裝 LibreOffice 而走完整成功路徑**:`test/tools/fakeSoffice.mjs` 以 Windows 內建 `csc.exe` 編出替身 `soffice.exe`(`execProcess` 不經 shell,`.cmd` 起不來);輸入內容以 `DENY-READ` 起首時對輸出加拒讀 ACL,得到「轉檔成功但寫出失敗」之確定情境.
+- **「來源讀不到」之確定製法**:`fs.openSync(fp, fs.constants.O_RDONLY | 0x10000000)` 持檔,`fsIsFile`(lstat)仍為 true 而複製得 `EBUSY`.
+
 ## 轉換失敗判定與暫存清除(2026-11-11,dp410,規則 R-CONVERT-RESULT / R-CONVERT-TEMP)
 
 - **派工描述與實況不符,實測為準**:派工寫「轉換失敗是於 stdout 印 `error: <原因>`」.真 `cv.exe` 對非 docx 與損毀 docx 之實際輸出為三段——①輸入參數字典回顯(含輸入路徑)②錯誤字典單行 `{'type': <class 'pywintypes.com_error'>, 'message': "(-2147352567, '發生例外狀況。', (0, 'Microsoft Word', '檔案似乎已毀損。', 'wdmain11.chm', 25272, -2146822496), None)", 'traceback': [...]}` ③`success`;**無 `error:` 行**(離開碼 0).原因:`cv.py` 之 `cv()` 吞掉例外,`core()` 無從得知而仍印 `success`;`error:` 只出現在外層失敗(argv、base64、JSON、編碼).照範本只比對 `error:` 會判成功(仍靠輸出檔不存在兜住,但拿不到 Word 診斷).故 `judgeConvertOutput` 除 `error:` 行外,另辨識錯誤字典行並取其 `message`(Python repr 還原)為原因.修後 reject 值與 w-docx2html 之 `[E_CONVERT_FAILED] (-2147352567, '發生例外狀況。', (0, 'Microsoft Word', '檔案似乎已毀損。', …), None)` 相同.

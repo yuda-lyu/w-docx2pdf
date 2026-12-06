@@ -196,7 +196,7 @@ describe('WDocx2pdf Word instance isolation', function() {
         assert.strict.deepEqual(true, wordPids().includes(h.pid), `held WINWORD ${h.pid}`)
     }
 
-    //assertNoVisible, 規格: 自監看第iw行起無可見之Word視窗(等監看再完成一輪後判定)
+    //assertNoVisible, 規格: 自監看第iw行起無可見之Word主視窗、無卡住之視窗(定義見visibleSince; 閃現後自行消失之訊息框不算; 先等到監看無待判視窗之一輪後判定)
     let assertNoVisible = async (iw) => {
         assert.strict.deepEqual([], await watch.visibleSince(iw))
     }
@@ -204,6 +204,17 @@ describe('WDocx2pdf Word instance isolation', function() {
     //assertPdf, 輸出為有效PDF且頁數等於來源之頁數(來源各案頁數不同, 以此確認輸出出自自己之來源)
     let assertPdf = (fp, pages) => {
         assert.strict.deepEqual({ isPdf: true, hasEof: true, pages }, pdfInfo(fp), fp)
+    }
+
+    //watchNote, 自監看第iw行起之可見視窗紀錄(VISIBLE, STUCK, KILLED), 附於各失敗訊息
+    //  why: 實例若曾被看門狗結束(排程第955項), 轉檔器之錯誤只是RPC失敗(0x800706BE)或Open.SaveAs之AttributeError等, 他行程端為0x800706BA或OPENFAIL, 與可見視窗無表面關聯, 須並列才看得出
+    let watchNote = (iw) => {
+        return JSON.stringify(watch.lines.slice(iw).filter((v) => /^(VISIBLE|STUCK|KILLED)/.test(v)))
+    }
+
+    //whyFailed, 轉檔失敗時之診斷訊息: 轉檔器之錯誤加watchNote
+    let whyFailed = (r, iw) => {
+        return `${r.err} | watch: ${watchNote(iw)}`
     }
 
     before(async function() {
@@ -274,7 +285,7 @@ describe('WDocx2pdf Word instance isolation', function() {
             let r = await p
 
             //規格①: 轉檔成功, 輸出為來源之PDF
-            assert.strict.deepEqual(true, r.ok, r.err)
+            assert.strict.deepEqual(true, r.ok, whyFailed(r, iw))
             assertPdf(r.fpOut, 1)
 
             //規格①: 轉檔進行中有H以外之WINWORD, 即轉檔器另起之實例(未借用H)
@@ -355,7 +366,7 @@ describe('WDocx2pdf Word instance isolation', function() {
         }
 
         //規格②: 兩者皆成功, 各自輸出為其來源(頁數: 甲1頁, 乙3頁)
-        assert.strict.deepEqual([true, true], [rA.ok, rB.ok], JSON.stringify({ A: rA.err, B: rB.err }))
+        assert.strict.deepEqual([true, true], [rA.ok, rB.ok], JSON.stringify({ A: rA.err, B: rB.err, watch: watchNote(iw) }))
         assertPdf(rA.fpOut, 1)
         assertPdf(rB.fpOut, 3)
 
@@ -395,7 +406,7 @@ describe('WDocx2pdf Word instance isolation', function() {
             }
 
             //規格②: 0失敗, 輸出為各自之來源; 規格③: 每次結束後不殘留WINWORD
-            assert.strict.deepEqual([true, true], rs.map((v) => v.ok), JSON.stringify(rs.map((v) => v.err)))
+            assert.strict.deepEqual([true, true], rs.map((v) => v.ok), JSON.stringify({ errs: rs.map((v) => v.err), watch: watchNote(iw) }))
             assertPdf(rs[0].fpOut, 2)
             assertPdf(rs[1].fpOut, 3)
             assert.strict.deepEqual([], await waitWordGone(newPids()))
@@ -432,7 +443,7 @@ describe('WDocx2pdf Word instance isolation', function() {
         }
 
         //規格②: 兩者皆成功(離開碼0且輸出為來源之2頁PDF); 規格(唯讀): 輸入檔位元不變, 旁無Word之擁有者暫存檔(~$開頭)
-        assert.strict.deepEqual([0, 0], rs.map((v) => v.code), JSON.stringify(rs))
+        assert.strict.deepEqual([0, 0], rs.map((v) => v.code), JSON.stringify({ rs, watch: watchNote(iw) }))
         assertPdf(path.join(fdOut, 'shared-a.pdf'), 2)
         assertPdf(path.join(fdOut, 'shared-b.pdf'), 2)
         assert.strict.deepEqual(sha0, sha(fpIn))
@@ -460,12 +471,12 @@ describe('WDocx2pdf Word instance isolation', function() {
             //他行程以GetActiveObject連上並開啟自己之一份文件(開啟既有檔而非新增空白文件: Word開啟文件時會關閉未更動之空白新文件, 且Word忙於開啟時寫入文字會被拒)
             b = startOpenBorrower(fpStopOf('borrower'), { fp: genDoc('borrower-doc', { title: 'Word instance borrower doc', pages: 1 }) })
             let { line } = await b.waitLine(/^(OPENED|OPENFAIL|NOATTACH|VISIBLE|EXIT)/)
-            assert.strict.deepEqual('OPENED', line, b.lines.join(' / '))
+            assert.strict.deepEqual('OPENED', line, `${b.lines.join(' / ')} | watch: ${watchNote(iw)}`)
             srv.release()
             r = await p
 
             //規格④: 轉檔成功, 輸出為來源之1頁PDF
-            assert.strict.deepEqual(true, r.ok, r.err)
+            assert.strict.deepEqual(true, r.ok, whyFailed(r, iw))
             assertPdf(r.fpOut, 1)
 
             //規格④: 對方於轉完後仍持有其同一份文件(文件數1, 以其文件參考讀得其檔名), 即實例與該文件皆未被轉檔器關閉
@@ -499,7 +510,7 @@ describe('WDocx2pdf when cv.exe fails internally', function() {
     //規格(排程第410項, R-CONVERT-RESULT-01): cv.exe轉檔例外時(輸入非docx, 損毀docx, Word無法開啟)只於stdout印出錯誤字典且其後仍印success、離開碼為0, execProcess不會reject;
     //  ①WDocx2pdf須reject字串`[E_CONVERT_FAILED] 原因`, 原因取自Word之診斷(已依系統字碼頁解碼不亂碼, 不回顯輸入或輸出路徑), 不產生輸出檔, 輸出路徑上既有之檔不被改動
     //  ②失敗後fdTemp內無本次之暫存檔(輸入複本與輸出暫存), 他次呼叫之暫存檔不被動到, fdTemp資料夾本身保留; ③其後正常docx仍resolve 'ok'、輸出為有效PDF、無暫存殘留; ④不殘留WINWORD, 不開啟可見之Word視窗
-    //  本組同〈Word instance isolation〉須在無其他Word時執行(有則整組略過並印出原因); 開檔失敗案先起可見視窗看門狗(自動化實例之可見視窗隨即結束並記錄)
+    //  本組同〈Word instance isolation〉須在無其他Word時執行(有則整組略過並印出原因); 開檔失敗案先起可見視窗看門狗(自動化實例之視窗連續可見達5秒即結束並記錄, 見startVisibleWordWatch)
 
     let fdTmp = path.resolve('./test/_tmp/WDocx2pdf-fail')
     let fdOut = path.join(fdTmp, 'out')
@@ -521,7 +532,7 @@ describe('WDocx2pdf when cv.exe fails internally', function() {
         return fs.readdirSync(fdTemp).filter((v) => v.startsWith('docx2pdf_')).sort()
     }
 
-    //assertNoVisible, 規格④: 自監看第iw行起無可見之Word視窗(等監看再完成一輪後判定)
+    //assertNoVisible, 規格④: 自監看第iw行起無可見之Word主視窗、無卡住之視窗(定義見visibleSince; 閃現後自行消失之訊息框不算; 先等到監看無待判視窗之一輪後判定)
     let assertNoVisible = async (iw) => {
         assert.strict.deepEqual([], await watch.visibleSince(iw))
     }

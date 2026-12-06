@@ -1,6 +1,6 @@
 {
   "name": "w-docx2pdf",
-  "version": "1.0.85",
+  "version": "1.0.86",
   "main": "dist/w-docx2pdf.umd.js",
   "dependencies": {
     "wsemi": "^1.9.104"

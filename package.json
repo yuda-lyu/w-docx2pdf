@@ -1,12 +1,13 @@
 {
   "name": "w-docx2pdf",
-  "version": "1.0.87",
+  "version": "1.0.88",
+  "description": "以Word或LibreOffice把docx轉為pdf之Windows工具",
   "main": "dist/w-docx2pdf.umd.js",
   "dependencies": {
-    "wsemi": "^1.9.106"
+    "wsemi": "^1.9.107"
   },
   "devDependencies": {
-    "w-package-tools": "^1.1.36"
+    "w-package-tools": "^1.1.37"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",
@@ -23,7 +24,10 @@
     "docx",
     "pdf",
     "windows",
-    "nodejs"
+    "nodejs",
+    "word",
+    "libreoffice",
+    "docx轉pdf"
   ],
   "author": "yuda-lyu(semisphere)",
   "license": "MIT"

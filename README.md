@@ -8,8 +8,24 @@ A tool for docx2pdf.
 [![npm download](https://img.shields.io/npm/dm/w-docx2pdf.svg)](https://npmjs.org/package/w-docx2pdf) 
 [![jsdelivr download](https://img.shields.io/jsdelivr/npm/hm/w-docx2pdf.svg)](https://www.jsdelivr.com/package/npm/w-docx2pdf)
 
-## Documentation
-To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-docx2pdf/global.html).
+## 定位
+以Word或LibreOffice把docx轉為pdf之Windows工具
+
+## 何時用 / 不適用
+- 適用:要把 docx 轉為 pdf,本機已安裝 Microsoft Word(預設)或 LibreOffice(`opt.mode: 'LibreOffice'`)
+- 適用:要求轉檔失敗時保留既有之 pdf(以同資料夾暫存檔後改名寫出,失敗時 `fpOut` 維持原內容)
+- 不適用:非 Windows(兩種模式皆限 Windows)
+- 不適用:docx 以外之文件格式;轉為 html 請用 w-docx2html
+
+## API 一覽
+<!-- wpt:api:start files=WDocx2pdf.mjs,ensureBins.mjs -->
+
+| 名稱 | 參數 | 說明 |
+| --- | --- | --- |
+| WDocx2pdf | fpIn, fpOut, [opt], [opt.fdTemp], [opt.mode], [opt.fpExeLibreOffice] | docx2pdf docx檔轉pdf檔 |
+| ensureBins | [opt] | 取得本套件之外部執行檔(cv.exe): 首次使用時下載(或自鏡像取得)並以bin/manifest.json之SHA-256與大小校驗, 之後自快取取得(亦校驗) |
+
+<!-- wpt:api:end -->
 
 ## Core
 > `w-docx2pdf` converts docx to pdf with `Microsoft Word` via COM (`pywin32`, in a bundled executable), and only run in `Windows`. It starts its own Word instance and only closes its own documents, so a Word opened by the user or by other processes is not borrowed or closed.
@@ -39,6 +55,25 @@ async function test() {
     // => ok
 
     w.fsDeleteFile(fpOut)
+
+}
+test()
+    .catch((err) => {
+        console.log('catch', err)
+    })
+```
+
+## 用法
+前置條件:Windows 且已安裝 Microsoft Word(預設模式);`cv.exe` 於首次轉檔時自動下載,離線部署見〈外部執行檔〉.轉檔時於工作目錄下之 `./_convertTempPdf` 放暫存檔(可用 `opt.fdTemp` 改位置).
+
+```js
+import WDocx2pdf from 'w-docx2pdf'
+
+async function test() {
+
+    let r = await WDocx2pdf('./in.docx', './out.pdf')
+    console.log(r)
+    // => ok
 
 }
 test()
@@ -127,3 +162,6 @@ test()
         console.log('catch', err)
     })
 ```
+
+## Documentation
+To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-docx2pdf/global.html).

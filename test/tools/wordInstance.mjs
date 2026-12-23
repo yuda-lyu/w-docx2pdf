@@ -6,7 +6,7 @@ import { spawn, execFileSync } from 'child_process'
 //Word實例隔離測試之輔助(可移植: 不含本套件之轉檔呼叫, 調用Word之套件可原檔複製使用)
 //  驗證對象: 轉檔器須每次另開獨立之Word實例且只結束自己者, 不得借用他行程已開之Word(含使用者開啟者)並於轉完結束之
 //  COM用戶端以Windows PowerShell(powershell.exe)扮演: New-Object -ComObject即CoCreateInstance(另起實例, 同DispatchEx), GetActiveObject即舊寫法Dispatch之連上既有實例
-//  全部Word一律隱藏(不開可見視窗); 結束時只結束本測試新出現且經COM自動化啟動者(命令列含/Automation或-Embedding)
+//  全部Word一律隱藏(不開可見視窗); 結束時只結束本測試新出現且經COM自動化啟動者(命令列含/Automation)
 //  本檔複製自w-html2docx之test/tools/wordInstance.mjs, 本套件增加startOpenBorrower(輸入為docx時, 他行程於轉檔器開啟其文件前連上, 須持有自己開啟之既有檔, 見該函數註解),
 //  另改startVisibleWordWatch(閃現後自行消失之訊息框不結束實例亦不算可見視窗, 見該函數註解, 排程第955項), 其餘未改
 //  前提: Windows, Windows PowerShell 5.1(powershell.exe), Word 2016以後(登錄機碼Office\16.0), Node 18.2以後(server.closeAllConnections);
@@ -23,11 +23,22 @@ function wordPids() {
 }
 
 
-//isAutomationWord, 是否為經COM自動化啟動之Word(命令列含/Automation或-Embedding); 使用者自行開啟者為否; 查不到(已結束)為否
+//markAutomation, 經COM自動化啟動之Word之命令列標記; 啟動者(CoCreateInstance)之命令列為「WINWORD.EXE /Automation -Embedding」
+//  why 不以單獨之-Embedding判定: 使用者把Word文件嵌在他程式(簡報、試算表、郵件等)內開啟編輯時, 命令列亦帶-Embedding而無/Automation, 據以結束即關掉使用者正在編輯之視窗
+let markAutomation = '/Automation'
+
+
+//isAutomationCmdline, 命令列是否為經COM自動化啟動之Word(不分大小寫; 空值為否)
+function isAutomationCmdline(cl) {
+    return String(cl ?? '').toLowerCase().includes(markAutomation.toLowerCase())
+}
+
+
+//isAutomationWord, 是否為經COM自動化啟動之Word(命令列含/Automation); 使用者自行開啟或嵌於他程式內開啟者為否; 查不到(已結束)為否
 function isAutomationWord(pid) {
     try {
         let cl = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(Get-CimInstance Win32_Process -Filter "ProcessId=${Number(pid)}").CommandLine`], { encoding: 'utf8', windowsHide: true })
-        return /\/Automation|-Embedding/i.test(cl)
+        return isAutomationCmdline(cl)
     }
     catch (e) {
         return false
@@ -292,7 +303,7 @@ function startOpenBorrower(fpStop, { fp }) {
 
 
 //startVisibleWordWatch, 監看可見之Word視窗: 每200ms列出全部WINWORD之可見頂層視窗, 每個新視窗印一行「VISIBLE <pid>|<類別>|<標題>」;
-//  同一視窗連續可見達killAfterMs(預設5秒; 連續＝相鄰兩輪皆見到, 輪詢卡頓時為近似)者印「STUCK <pid>|<類別>|<標題>」, 其屬自動化實例(命令列含/Automation或-Embedding)者隨即結束之並印「KILLED <pid>」
+//  同一視窗連續可見達killAfterMs(預設5秒; 連續＝相鄰兩輪皆見到, 輪詢卡頓時為近似)者印「STUCK <pid>|<類別>|<標題>」, 其屬自動化實例(命令列含/Automation)者隨即結束之並印「KILLED <pid>」
 //  (保護使用者桌面免於卡住之訊息框; 其後須以clearDisabledItems清停用項目);
 //  why: 原寫法見到可見視窗即結束實例, 會誤殺只閃現片刻之訊息框: Word於轉檔時偶發閃出可見之「Microsoft Word」訊息框(類別NUIDialog, 實測約14~223毫秒後自行消失, 轉檔照常完成),
 //    看門狗於輪詢相位恰看見它時, 正在轉檔之實例被結束: 轉檔器之錯誤為RPC失敗(0x800706BE)或Open.SaveAs之AttributeError、他行程連上者讀到0x800706BA, 與可見視窗無表面關聯
@@ -343,7 +354,7 @@ async function startVisibleWordWatch(fpStop, { killAfterMs = 5000 } = {}) {
         `        $killed[$f[0]] = 1`,
         `        [Console]::Out.WriteLine('STUCK ' + $f[1] + '|' + $f[2] + '|' + $f[3])`,
         `        $cl = (Get-CimInstance Win32_Process -Filter ('ProcessId=' + $f[1])).CommandLine`,
-        `        if ($cl -match '/Automation|-Embedding') { & taskkill.exe /F /T /PID $f[1] | Out-Null; [Console]::Out.WriteLine('KILLED ' + $f[1]) }`,
+        `        if ($cl -match '${markAutomation}') { & taskkill.exe /F /T /PID $f[1] | Out-Null; [Console]::Out.WriteLine('KILLED ' + $f[1]) }`,
         `      }`,
         `    }`,
         `  }`,
@@ -416,4 +427,4 @@ async function startHoldServer(png) {
 }
 
 
-export { sleep, wordPids, isAutomationWord, waitWordGone, killNewAutomationWords, listDisabledItems, clearDisabledItems, startHeldWord, startBorrower, startOpenBorrower, startVisibleWordWatch, startHoldServer }
+export { sleep, wordPids, isAutomationCmdline, isAutomationWord, waitWordGone, killNewAutomationWords, listDisabledItems, clearDisabledItems, startHeldWord, startBorrower, startOpenBorrower, startVisibleWordWatch, startHoldServer }

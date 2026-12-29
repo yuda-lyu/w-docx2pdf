@@ -719,4 +719,40 @@ describe('WDocx2pdf when cv.exe fails internally', function() {
         await assertNoVisible(iw)
     })
 
+    //README〈已知限制〉: 轉檔程式只看得到opt.fdTemp內之暫存檔, 故只有opt.fdTemp之路徑受系統字碼頁限制
+    it('characters outside the system code page: allowed in the paths and names of fpIn and fpOut; in opt.fdTemp they make the conversion fail before Word starts', async function() {
+        this.timeout(180000)
+        let iw = watch.lines.length
+        let odd = '简体 한국 é 😀'
+        let fd = path.join(fdTmp, odd)
+        fs.mkdirSync(fd, { recursive: true })
+        let fpIn = writeDocx(path.join(fd, `${odd}.docx`), { title: 'Word odd names', pages: 2 })
+        let fpOut = path.join(fd, `${odd}.pdf`)
+
+        let r = await conv(fpIn, fpOut)
+        assert.strict.deepEqual({ ok: true, v: 'ok' }, r)
+        assert.strict.deepEqual({ isPdf: true, hasEof: true, pages: 2 }, pdfInfo(fpOut))
+        assert.strict.deepEqual([], tempFiles())
+        assert.strict.deepEqual([], await waitWordGone(newPids()))
+
+        //opt.fdTemp含此類字元: 固定型態之失敗, 無暫存殘留, 既有之fpOut不變. 轉檔程式改為輸出UTF-8後此段會轉紅, 屆時連同README〈已知限制〉一併改
+        let fdOdd = path.join(fd, 'temp')
+        let shaOf = (fp) => crypto.createHash('sha256').update(fs.readFileSync(fp)).digest('hex')
+        let shaOut = shaOf(fpOut)
+        let rf = { ok: false, v: null }
+        await WDocx2pdf(fpIn, fpOut, { fdTemp: fdOdd })
+            .then((v) => {
+                rf = { ok: true, v }
+            })
+            .catch((e) => {
+                rf = { ok: false, v: e }
+            })
+        assert.strict.equal(rf.ok, false, `resolved [${rf.v}]`)
+        assert.strict.equal(/^\[E_CONVERT_FAILED\] '\w+' codec can't encode character/.test(rf.v), true, String(rf.v))
+        assert.strict.deepEqual([], fs.readdirSync(fdOdd))
+        assert.strict.equal(shaOf(fpOut), shaOut)
+        assert.strict.deepEqual([], newPids())
+        await assertNoVisible(iw)
+    })
+
 })

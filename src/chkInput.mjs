@@ -14,10 +14,6 @@ let fdTempDef = './_convertTempPdf'
 let fpExeLibreOfficeDef = 'C:\\Program Files\\LibreOffice\\program\\soffice.exe'
 
 
-//reDevicePath, 解析後之裝置命名空間寫法: '\\.\'起首(含具名管道), 或'\\?\'起首而其後非磁碟('\\?\C:\')亦非UNC('\\?\UNC\')者(如磁碟區GUID); 寫出用之fsCopyFileSafe不收這些寫法, 故於入口即拒
-let reDevicePath = /^\\\\(?:\.\\|\?\\(?!(?:[a-z]:|unc)\\))/i
-
-
 //msgSame, fpOut為fpIn(同一檔)時之固定訊息
 let msgSame = 'invalid fpOut: must not be fpIn or a path under it'
 
@@ -59,8 +55,9 @@ function chkInput(fpIn, fpOut, opt) {
         return { err: 'invalid fpIn: must be an existing file' }
     }
 
-    //②fpOut: 非空且為可寫入之檔案路徑形式: 不以分隔字元結尾, 最末段為合法之Windows檔名(拒'.', '..', 尾端點或空白, 保留裝置名, 含冒號等字元者, 如資料流寫法'x.pdf::$DATA'), 非裝置命名空間寫法
-    msg = chkPath(fpOut, 'fpOut', { nonBlank: true })
+    //②fpOut: 非空且為可寫入之檔案路徑形式, 與寫出用之fsCopyFileSafe之拒收範圍對齊, 免轉完才失敗
+    //  file: 不以分隔字元結尾, 最末段為合法之Windows檔名(拒'.', '..', 尾端點或空白, 保留裝置名, 含冒號等字元者, 如資料流寫法'x.pdf::$DATA'), 非分享根, 具名管道(本機與遠端), 磁碟區GUID等寫法
+    msg = chkPath(fpOut, 'fpOut', { nonBlank: true, file: true })
     if (msg !== '') {
         return { err: msg }
     }
@@ -69,8 +66,15 @@ function chkInput(fpIn, fpOut, opt) {
     let fpInAbs = path.resolve(fpIn)
     let fpOutAbs = path.resolve(fpOut)
 
-    if (/[\\/]$/.test(fpOut) || chkPath(path.basename(fpOut), 'fpOut', { segment: true }) !== '' || reDevicePath.test(fpOutAbs)) {
+    //  '\\.\C:\...'(裝置命名空間寫法之磁碟路徑)chkPath依其內之磁碟路徑判定而放行, 原即不收, 續拒
+    if (fpOutAbs.startsWith('\\\\.\\')) {
         return { err: 'invalid fpOut: must be a file path' }
+    }
+
+    //  winName: 絕對路徑之每一段(含上層資料夾)皆不得為保留裝置名或以點, 空白結尾
+    msg = chkPath(fpOutAbs, 'fpOut', { winName: true })
+    if (msg !== '') {
+        return { err: msg }
     }
 
     //③fpOut不得為fpIn: 否則轉檔成功後寫出會以pdf取代原docx(不可回復). 以toNamespacedPath統一\\?\寫法後比對, 大小寫與分隔字元寫法依Windows語意視為同一檔
@@ -106,12 +110,18 @@ function chkInput(fpIn, fpOut, opt) {
         }
         fdTemp = path.resolve(rt.v)
 
+        //winName, 同fpOut: 此類名稱建不出資料夾或複製不進去
+        let msgTemp = chkPath(fdTemp, 'opt.fdTemp', { winName: true })
+        if (msgTemp !== '') {
+            return { err: msgTemp }
+        }
+
         if (mode === 'LibreOffice') {
             let re = readPathOpt(rd, 'fpExeLibreOffice', fpExeLibreOfficeDef)
             if (re.err !== '') {
                 return { err: re.err }
             }
-            if (!fsIsFile(re.v)) {
+            if (!fsIsFile(re.v, { followLink: true })) { //執行檔可為指向檔案之連結
                 return { err: 'invalid opt.fpExeLibreOffice: must be an existing file' }
             }
             fpExeLibreOffice = path.resolve(re.v)

@@ -108,6 +108,39 @@ describe('judgeConvertOutput', function() {
             }
         })
 
+        it('takes the message from the first ", \'message\': " marker, and needs the two markers in order without overlap', function() {
+            let s = `{'type': <class 'x.err'>, 'message': "a, 'message': b", 'traceback': []}`
+            assert.strict.equal(judgeConvertOutput(s).msg, `${prefix}a, 'message': b`)
+
+            //缺其一, 次序相反, 或沒有結尾者不是錯誤字典: 無失敗標記亦無success行
+            let no = { ok: false, msg: `${prefix}cv.exe returned no success result` }
+            for (let v of [
+                `{'type': <class 'x.err'>, 'traceback': []}`,
+                `{'type': <class 'x.err'>, 'message': 'a'}`,
+                `{'type': 1, 'traceback': [], 'message': 'a', 'x': []}`,
+                `{'type': 1, 'message': 'a', 'traceback': []`,
+                ` x{'type': 1, 'message': 'a', 'traceback': []}`,
+            ]) {
+                assert.strict.deepStrictEqual(judgeConvertOutput(v), no, v)
+            }
+
+            //message為空而兩特徵相接者仍為錯誤字典, 用固定說明
+            assert.strict.equal(judgeConvertOutput(`{'type': 1, 'message': , 'traceback': []}`).msg, `${prefix}cv.exe reported an error`)
+        })
+
+        it('parses a very long line that repeats the marker in time proportional to its length', function() {
+            let mark = `, 'message': `
+            let mk = (kb) => `{'type': ${mark.repeat(Math.floor(kb * 1024 / mark.length))}x`
+            let t = process.cpuUsage()
+            let r = judgeConvertOutput(mk(256))
+            let u = process.cpuUsage(t)
+            assert.strict.deepStrictEqual(r, { ok: false, msg: `${prefix}cv.exe returned no success result` })
+
+            //平方時間之寫法於256KB逾3秒, 線性者不到1毫秒; 以本行程之CPU時間計, 不受他行程占用影響
+            let ms = (u.user + u.system) / 1000
+            assert.strict.equal(ms < 1000, true, `${ms} ms`)
+        })
+
         it('fails closed: the error dict wins even when the "success" line comes before it', function() {
             assert.strict.equal(judgeConvertOutput(`success\r\n${errDict}\r\n`).ok, false)
         })

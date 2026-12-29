@@ -387,6 +387,52 @@ describe('WDocx2pdf input checks and output write', function() {
             }
         })
 
+        it('rejects an fpOut with a folder name that Windows reserves or that ends with a dot or space, a share root and a remote named pipe, before any side effect', async function() {
+            let shaIn = sha(fpIn)
+            let badName = 'invalid fpOut: must not contain a name that is reserved on Windows or ends with a dot or space'
+            let notPath = 'invalid fpOut: must be a file path'
+            let cases = [
+                [path.join(fdWork, 'sub.', 'o.pdf'), badName],
+                [path.join(fdWork, 'sub ', 'o.pdf'), badName],
+                [path.join(fdWork, 'sub.', 'deep', 'o.pdf'), badName],
+                [path.join(fdWork, 'nul', 'o.pdf'), badName],
+                [path.join(fdWork, 'CON', 'o.pdf'), badName],
+                [path.join(fdWork, 'sub', 'aux', 'o.pdf'), badName],
+                [`${fdWork.replace(/\\/g, '/')}/sub./o.pdf`, badName],
+                [`\\\\?\\${fdWork}\\sub.\\o.pdf`, badName],
+                ['\\\\localhost\\share', notPath],
+                ['\\\\localhost\\pipe\\o.pdf', notPath],
+                ['//localhost/pipe/o.pdf', notPath],
+            ]
+            for (let [v, msg] of cases) {
+                let r = await call(fpIn, v, libre())
+                assertRejectedAtEntry(r, msg, shaIn, v)
+                assert.strict.deepStrictEqual(fs.readdirSync(fdWork), ['InDoc.docx'], v)
+            }
+
+            //判定對象為固定後之絕對路徑: 相對寫法同拒; 會被'..'消去之段不在結果內, 不拒
+            let cwd = process.cwd()
+            process.chdir(fdWork)
+            try {
+                assertRejectedAtEntry(await call(fpIn, 'sub./o.pdf', libre()), badName, shaIn, 'relative')
+                let r = await call(fpIn, 'nul/../o.pdf', libre({ fdTemp: path.join(fdt, 'temp') }))
+                assert.strict.deepStrictEqual(r, { ok: true, v: 'ok' })
+                assert.strict.equal(fs.existsSync(path.join(fdWork, 'o.pdf')), true)
+            }
+            finally {
+                process.chdir(cwd)
+            }
+        })
+
+        it('still accepts folder names that only look like the rejected ones (dots inside, leading dot or space, "com10", "nul.x")', async function() {
+            for (let name of ['v1.2.x', '.hidden', ' lead', 'com10', 'nul.x', 'a b', '中文 #1%20']) {
+                let fpOut = path.join(fdWork, name, 'o.pdf')
+                let r = await call(fpIn, fpOut, libre({ fdTemp: path.join(fdt, 'temp') }))
+                assert.strict.deepStrictEqual(r, { ok: true, v: 'ok' }, name)
+                assert.strict.equal(fs.existsSync(fpOut), true, name)
+            }
+        })
+
         it('rejects an existing folder or folder junction as fpOut, and leaves it untouched', async function() {
             let shaIn = sha(fpIn)
             let fdOut = path.join(fdWork, 'out-is-folder.pdf')
@@ -415,6 +461,7 @@ describe('WDocx2pdf input checks and output write', function() {
             let fdCwd = path.join(fdt, 'cwd-fdtemp')
             fs.mkdirSync(fdCwd, { recursive: true })
             let cwd = process.cwd()
+            let badName = 'invalid opt.fdTemp: must not contain a name that is reserved on Windows or ends with a dot or space'
             let cases = [
                 ['', 'invalid opt.fdTemp: must be a non-empty string'],
                 ['  ', 'invalid opt.fdTemp: must be a non-blank string'],
@@ -422,6 +469,12 @@ describe('WDocx2pdf input checks and output write', function() {
                 [{}, 'invalid opt.fdTemp: must be a non-blank string'],
                 [false, 'invalid opt.fdTemp: must be a non-blank string'],
                 ['a\u0000b', 'invalid opt.fdTemp: must not contain a NUL character'],
+                ['a/ /b', 'invalid opt.fdTemp: must not contain a blank path segment'],
+                ['temp.', badName],
+                ['temp ', badName],
+                ['temp./sub', badName],
+                ['nul', badName],
+                ['con/sub', badName],
             ]
             process.chdir(fdCwd)
             try {
@@ -451,6 +504,31 @@ describe('WDocx2pdf input checks and output write', function() {
                 let r = await call(fpIn, path.join(fdWork, 'o.pdf'), libre({ fpExeLibreOffice: v }))
                 assertRejectedAtEntry(r, msg, shaIn, String(v))
             }
+        })
+
+        it('accepts an opt.fpExeLibreOffice that is a link to an existing file, but not a link whose target is a folder or missing', async function() {
+
+            //檔案符號連結需權限才建得出, 故以改寫lstatSync使該路徑本身讀起來是連結(其指向仍由真實之statSync回答)
+            let links = [fake.fpExe, fdWork, path.join(fdWork, 'missing.exe')].map((v) => path.resolve(v))
+            let real = fs.lstatSync
+            fs.lstatSync = (fp, ...rest) => {
+                if (links.includes(path.resolve(String(fp)))) {
+                    return { isFile: () => false, isDirectory: () => false, isSymbolicLink: () => true, size: 0 }
+                }
+                return real(fp, ...rest)
+            }
+            let rs = []
+            try {
+                for (let v of links) {
+                    rs.push(await call(fpIn, path.join(fdWork, 'o.pdf'), libre({ fpExeLibreOffice: v, fdTemp: path.join(fdt, 'temp') })))
+                }
+            }
+            finally {
+                fs.lstatSync = real
+            }
+            let msg = 'invalid opt.fpExeLibreOffice: must be an existing file'
+            assert.strict.deepStrictEqual(rs, [{ ok: true, v: 'ok' }, { ok: false, v: msg }, { ok: false, v: msg }])
+            assert.strict.equal(fake.runs(), 1)
         })
 
         it('does not read opt.fpExeLibreOffice in MicrosoftOffice mode, and an invalid opt.mode still means MicrosoftOffice', async function() {
@@ -496,6 +574,52 @@ describe('WDocx2pdf input checks and output write', function() {
                 assert.strict.deepStrictEqual(fs.readdirSync(fdCwd), ['_convertTempPdf'])
                 assert.strict.deepStrictEqual(fs.readdirSync(path.join(fdCwd, '_convertTempPdf')), [])
             }
+        })
+
+    })
+
+    describe('README message table (R-INPUT-06)', function() {
+
+        it('lists exactly the strings that the input checks reject with', async function() {
+
+            //規格: README〈入口檢測之訊息〉首欄之每一字樣皆為實際之reject值, 且無漏列
+            let text = fs.readFileSync(path.join(import.meta.dirname, '../README.md'), 'utf8').replace(/\r\n/g, '\n')
+            let sec = (text.split('### 入口檢測之訊息\n')[1] || '').split(/\n#+ /)[0]
+            let listed = [...sec.matchAll(/^\| `([^`]+)` \|/gm)].map((m) => m[1])
+
+            let fpOut = path.join(fdWork, 'o.pdf')
+            let fdOut = path.join(fdWork, 'folder.pdf')
+            fs.mkdirSync(fdOut)
+            let blank = path.join(fdWork, ' ', 'x')
+            let nul = 'a\u0000b'
+            let asLinux = async () => {
+                let d = Object.getOwnPropertyDescriptor(process, 'platform')
+                Object.defineProperty(process, 'platform', { ...d, value: 'linux' })
+                try {
+                    return await call(fpIn, fpOut, libre())
+                }
+                finally {
+                    Object.defineProperty(process, 'platform', d)
+                }
+            }
+            let rs = [await asLinux()]
+            for (let v of ['', nul, '  ', blank, path.join(fdWork, 'missing.docx')]) {
+                rs.push(await call(v, fpOut, libre()))
+            }
+            for (let v of ['', nul, '  ', blank, `${fpOut}\\`, path.join(fdWork, 'nul', 'o.pdf'), fpIn, fdOut]) {
+                rs.push(await call(fpIn, v, libre()))
+            }
+            rs.push(await call(fpIn, fpOut, []))
+            for (let v of ['', nul, '  ', blank, 'temp.']) {
+                rs.push(await call(fpIn, fpOut, libre({ fdTemp: v })))
+            }
+            for (let v of ['', nul, '  ', blank, path.join(fdWork, 'missing.exe')]) {
+                rs.push(await call(fpIn, fpOut, libre({ fpExeLibreOffice: v })))
+            }
+            assert.strict.equal(rs.every((r) => r.ok === false && typeof r.v === 'string'), true)
+            assert.strict.equal(new Set(rs.map((r) => r.v)).size, rs.length)
+            assert.strict.deepStrictEqual(listed.slice().sort(), rs.map((r) => r.v).sort())
+            assert.strict.equal(fake.runs(), 0)
         })
 
     })
@@ -638,6 +762,26 @@ describe('WDocx2pdf input checks and output write', function() {
             assert.strict.equal(r.v.code, 'EBUSY')
             assert.strict.equal(fake.runs(), 0)
             assert.strict.equal(fs.existsSync(fpOut), false)
+            assert.strict.deepStrictEqual(tempFiles(), [])
+        })
+
+        it('adds the fixed reason to the message when the file function reports one without a system error code (fpIn spelled with a volume GUID)', async function() {
+            let vol = ''
+            try {
+                vol = execFileSync('mountvol', [`${fpIn[0]}:`, '/L'], { encoding: 'latin1', windowsHide: true, timeout: 20000 }).trim()
+            }
+            catch (err) {}
+            let fpGuid = `${vol}${fpIn.slice(3)}`
+            if (vol === '' || !fs.existsSync(fpGuid)) {
+                this.skip() //磁碟區沒有GUID寫法(網路磁碟等)
+            }
+            let r = await call(fpGuid, path.join(fdWork, 'o.pdf'), libre({ fdTemp }))
+            assert.strict.equal(r.ok, false)
+            assert.strict.equal(r.v instanceof Error, true, String(r.v))
+            assert.strict.equal(/^failed to copy the input file to the temp folder: invalid \w+: must be .+/.test(r.v.message), true, r.v.message)
+            assert.strict.equal(r.v.message.includes('Volume{'), false, r.v.message)
+            assert.strict.equal(r.v.code, undefined)
+            assert.strict.equal(fake.runs(), 0)
             assert.strict.deepStrictEqual(tempFiles(), [])
         })
 

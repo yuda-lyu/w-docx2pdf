@@ -33,17 +33,24 @@ function pyUnescape(s) {
 }
 
 
-//reErrDict, cv.py錯誤字典單行之特徵: 以`{'type': `起首(輸入參數字典之鍵為fpIn, 故不會誤中), 含`'message': `, 以`'traceback': [...]}`結尾; message取貪婪比對至最後一個`, 'traceback': [`
-let reErrDict = /^\{'type': .*?, 'message': (.*), 'traceback': \[.*\]\}$/
+//cv.py錯誤字典單行之特徵: 以`{'type': `起首(輸入參數字典之鍵為fpIn, 故不會誤中), 其後有`, 'message': `, 再後有`, 'traceback': [`並以`]}`結尾
+let keyType = `{'type': `
+let keyMessage = `, 'message': `
+let keyTraceback = `, 'traceback': [`
 
 
 //parseErrDict, 判定單行是否為cv.py之錯誤字典: 否回傳null; 是回傳其message(Python repr還原為字串, 可為空字串; 引號不成對而無法還原時亦為空字串)
+//  message取自第一個`, 'message': `至最後一個`, 'traceback': [`; 以字串搜尋而不用正規表示式: 後者對重複特徵而無結尾之長行為平方時間(實測256KB逾3秒)
 function parseErrDict(line) {
-    let m = line.match(reErrDict)
-    if (m === null) {
+    if (!line.startsWith(keyType) || !line.endsWith(']}')) {
         return null
     }
-    let r = m[1]
+    let i = line.indexOf(keyMessage, keyType.length)
+    let j = line.lastIndexOf(keyTraceback)
+    if (i < 0 || j < i + keyMessage.length) {
+        return null
+    }
+    let r = line.slice(i + keyMessage.length, j)
     let q = r.charAt(0)
     if (r.length >= 2 && (q === `'` || q === `"`) && r.endsWith(q)) {
         return pyUnescape(r.slice(1, -1)).trim()

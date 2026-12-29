@@ -1,5 +1,14 @@
 # w-docx2pdf 執行經驗
 
+## 2026-12-29 外審發現之修正輪(dq1791)
+
+- **真 `cv.exe` 之不啟動 Word 之探測法**:給不存在之輸入檔**仍會**啟動 Word(`cv.py` 之 `resolvePaths` 不查存在,`.docx` 即走到 `DispatchEx`).要只測到參數回顯,payload 不給 `opt` 鍵:印出回顯後以 `error: 'opt'` 結束.實測(字碼頁 950):簡體、韓文、表情符號、`é` 於回顯即失敗(離開碼 0,`error: 'cp950' codec can't encode …`);繁體、日文假名、`€` 可過.`PYTHONIOENCODING` 對打包後之 exe 無效.
+- **唯讀檔之複本**:複本確為唯讀,但 Node 26 之 `unlinkSync` 可直接刪除唯讀檔,`finally` 之清除不會因此失敗.外審所稱之殘留以現用之 Node 重現不出來,不加改權限之步驟,只加測試釘住.
+- **`chkPath` 之 `file` 與 `winName` 各管一段**:`file` 只看最末段與整體形式,`winName` 看每一段但不看分享根與管道;`\\.\C:\…` 兩者皆放行.三者併用才等於寫出函數之拒收範圍.`winName` 須對**絕對路徑**判,相對路徑看不到工作目錄之名稱.
+- **固定訊息會吃掉原因**:wsemi 檔案函數之輸入檢測失敗以說明字串(不是 Error)回報,經 `chkFsResult` 後沒有 `code`,使用端只看到 `failed to …`.入口對齊後三站仍有走得到者(`fpIn` 為磁碟區 GUID 寫法),故把說明字串附於訊息之後.
+- **替身加了必要條件後,修前紅會失真**:替身改為「沒有專屬設定檔即失敗」,改前之 `src` 使 25 案紅,其中 14 案只是連帶失敗.另以不要求設定檔之替身再跑一次,11 案紅,才是各案自身之原因.
+- **長行解析之平方時間**:原寫法 `/^\{'type': .*?, 'message': (.*), 'traceback': \[.*\]\}$/` 對重複 `, 'message': ` 而無結尾之單行,64 KB 0.25 秒、128 KB 1.0 秒、256 KB 3.7 秒;改字串搜尋後 1 MB 0.3 毫秒.測試以本行程之 CPU 時間設上限,不受他行程占用影響.
+
 ## 2026-12-07 真 Word 隔離案④之隨機失敗:根因為測試之看門狗(排程第 955 項,R-WORD-07)
 
 - **現象**:〈④本行程之Word被他行程(舊寫法Dispatch)連上並開文件時…〉單案連跑間歇失敗(前輪紀錄 5/20～7/29,約 25～35%;本輪對原碼連跑 base-a 為 2/10,其餘 30 回合之診斷複本 0 失敗——失敗率隨閃現頻率、輪詢相位與機器負載而變),訊息為 `[E_CONVERT_FAILED] (-2147023170, '遠端程序呼叫失敗。')`(`0x800706BE`)、`Open.SaveAs` 之 `AttributeError`,或他行程端之 `ATTACHED / OPENFAIL`(`0x800706BA`).前兩輪誤判為「R-WORD-02 已知限制(他行程連上之瞬間競爭)」,實測不成立.
@@ -58,3 +67,14 @@
 - **`git rm --cached` 會動到索引**:要刪工作樹檔案直接 `rm`,不要為了「確認」而先 `git rm --cached`(本輪誤用一次,以 `git restore --staged` 還原,未提交).
 - `toolg/gDistRollup.mjs` 第 2 行 `getFiles` 為既有未使用之 import(eslint `no-unused-vars`),非本輪造成,未動.
 - wsemi 1.9.64 起 `E_OFFLINE_MISSING` 之訊息只列檔名並指向「this error 之 `missing` 欄位」,但 `WDocx2pdf()` 以字串 reject、無此欄位,透傳會誤導,故該碼之字串由包裝自組(只含檔名與「呼叫 `ensureBins()` 讀 `err.missing[]`」);測試改驗 `err.missing[]` 欄位與「訊息不含 sha256、路徑」,字串案另於同環境呼叫 `WDocx2pdf.ensureBins()` 驗其 `err.missing[0].cachePath`;包裝之 2 式變異(字串夾帶快取路徑、改回透傳)皆被字串案殺.
+
+## 歷次驗證紀錄(2026-12-29 自 `state.md` 逐字移入)
+
+- 2026-12-07(排程第 955 項,只改測試,`src/` 未動):案④單案連跑(經 Word 鎖)終版看門狗 40 回合 0 失敗(其中 30 回合為其後僅改註解與斷言訊息之前一版);放大閃現情境(夾具回有效範本,tmp 內實驗)原看門狗 4/20 失敗(皆 `VISIBLE NUIDialog`＋`KILLED`)、終版 0/20;全套 `npm test` 兩次皆 87 passing／1 pending／0 failing(pending 為檔案符號連結案,同改前基準);eslint 0;`src/` 未動故機械變異檢查不適用.兄弟套件 w-docx-split、w-docx2html 之④各連跑 20 回合 0 失敗(只讀).
+- 2026-12-06(排程第 916 項續輪,`fpOut` 以檔案身分比對 `fpIn`):全套 `npm test`(經測試鎖,含真 Word)87 passing／1 pending／0 failing(前輪 81;新增 7 案:6 過、1 pending=檔案符號連結需權限);首次全套另見 1 紅,為既有不穩定之真 Word 隔離案④(HEAD 原碼、前輪版、現行皆約 25～35% 失敗率,見下〈已知缺口〉);修前紅(前輪版)29 案中 5 紅;變異 51 式殺 50,存活 1 式(`includeSelf`)為互為備援,於停用身分比對之配置被殺.
+- 2026-12-06(排程第 916 項):全套 `npm test`(經測試鎖,含真 Word)81 passing／0 failing／0 pending(改前基準 59);新增 22 案(改前碼 16 紅、6 綠);變異 34 式全殺;L3:改前改後以真 Word 轉 2 份 docx(1 頁、3 頁)之 pdf 遮蔽建立時間與文件識別後逐位相同;UMD 於 tmp 建置冒煙通過(未重建追蹤中之 `dist/`).
+- 2026-11-18(跟跑 wsemi 1.9.64,V20):離線缺檔(`E_OFFLINE_MISSING`)之訊息不再含 sha256、大小與路徑,測試改驗 `err.missing[]` 欄位(含有鏡像時之 `mirrorPath`),`WDocx2pdf()`(`mode='MicrosoftOffice'`)之字串改為只含檔名與「呼叫 `ensureBins()` 讀 `err.missing[]`」之固定說明,README〈外部執行檔〉已補放置位置之讀法;全套 `npm test` 59 passing／0 failing(修前 58 passing + 1 failing);包裝之 2 式變異(字串夾帶快取路徑、改回透傳)皆被 `unit-WDocx2pdfTemp` 之字串案殺.
+
+- 2026-11-11(排程第 410 項):全套 `npm test`(經測試鎖)59 passing／0 failing(5 檔:`unit-binManifest`、`unit-ensureBins`、`unit-judgeConvertOutput`、`unit-WDocx2pdfTemp`、`WDocx2pdf`);新增 33 案(修前:不需 Word 之 4 案與真 Word 之 3 案紅,見 `sgud/exp/experience.md`);變異 24 式中 22 式被殺,存活 2 式皆為等價變異(`judgeConvertFile` 去 `isFile()`、複製置於 `try` 前).
+- 現況(2026-12-15,wsemi 1.9.114;未發布): `src/ensureBins.mjs` 只把使用端之 `opt` 以 `callerOpt` 交給 wsemi `fsEnsureBins`,由 wsemi 一處檢測(非一般物件或不可讀即以 `E_ARG` 拒收,只取自有屬性、每鍵讀一次,不收 `pkgRoot`、`floatingManifestUrl`),本套件不自行解構.測試 `test/unit-ensureBinsOpt.test.mjs`(4 案).
+- 2026-11-11(排程第 408 項):模擬夾(新 `cv.exe`＋清單改為其 sha256／大小)全套 26 passing／0 failing(isolation 6 案另重複 3 次皆綠);修前 exe 之 isolation 6 案全紅;L3:新舊 exe 轉 4 份 docx(`ztmp`、含表格圖片頁碼之 4 頁、3 頁、7 頁)之 PDF 頁數、頁尺寸、各頁文字、字型皆相同.repo 內 `npm test`(清單未重產)10 passing／11 failing(預期,見上).

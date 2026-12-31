@@ -1,30 +1,12 @@
 from win32com import client as wc
 import sys
+from wordGuard import WordGuard, note, saveDocAs
 
-def getError():
-    import sys
 
-    #exc_info
-    type, message, traceback = sys.exc_info()
-
-    #es
-    es=[]
-    while traceback:
-        e={
-            'name':traceback.tb_frame.f_code.co_name,
-            'filename':traceback.tb_frame.f_code.co_filename,
-        }
-        es.append(e)
-        traceback = traceback.tb_next
-
-    #err
-    err={
-        'type':type,
-        'message':str(message),
-        'traceback':es,
-    }
-
-    return err
+def getErrorState():
+    #目前例外之結果文字, 為單行; 只取文字而不留例外物件: 其回溯參照各層區域變數內之COM物件, 會使其延後釋放
+    e = sys.exc_info()[1]
+    return 'error: ' + ' '.join(str(e).splitlines()).replace('\t', ' ')
 
 
 def j2o(v):
@@ -44,7 +26,7 @@ def str2b64(v):
     import base64
     v=base64.b64encode(v.encode('utf-8'))
     return str(v,'utf-8')
-    
+
 
 def b642str(v):
     #base64字串轉字串
@@ -58,7 +40,7 @@ def readText(fn):
     with codecs.open(fn,'r',encoding='utf8') as f:
         return f.read()
 
-    
+
 def writeText(fn,str):
     #寫出文字str至檔案fn
     import codecs
@@ -87,6 +69,49 @@ def resolvePaths(fpIn, fpOut):
         pOut = pIn.parent / (str(pIn.stem) + '.pdf')
 
     return str(pIn), str(pOut)
+
+
+#Word另存失敗之暫時性衝突: Word經IDispatch回報之excepinfo之scode為0x800A1424(-2146823132, Word錯誤5156, 「Word 無法儲存或建立此檔案」)與0x800A1554(-2146822828, Word錯誤5460, 「發生檔案錯誤」)
+#why: 兩個Word實例同時另存至同一資料夾時, 其一可能於十餘毫秒內失敗, 稍候重存即成功(實測自另存為docx之轉檔器, 規則R-WORD-15); 本轉檔器匯出pdf之實測見sgud/rule/rulebook_word.md之R-WORD-15
+SCODE_SAVE_CONFLICTS = (-2146823132, -2146822828)
+
+#重試次數(不含首次)與基準間隔(毫秒)
+SAVE_RETRY_COUNT_DEFAULT = 5
+SAVE_RETRY_INTERVAL_DEFAULT = 300
+
+
+def isSaveConflict(e):
+    #是否為另存之暫時性衝突(僅上列二碼, 其餘錯誤如路徑無效, 檔案使用中皆不重試)
+    try:
+        return e.excepinfo is not None and e.excepinfo[5] in SCODE_SAVE_CONFLICTS
+    except:
+        return False
+
+
+def saveAs2WithRetry(doc, fpOut, fmt, retryCount, retryInterval, sleep=None, rand=None):
+    #SaveAs2, 遇暫時性衝突(isSaveConflict)時有界重試: 最多重試retryCount次, 每次等待retryInterval毫秒乘以[1,2)之隨機倍率(避免多個失敗者同刻再撞);
+    #  重試用盡或非暫時性錯誤即拋出原例外(fail-closed: 不回成功); 回傳實際重試次數. sleep, rand為注入點, 供測試以假時鐘與固定亂數驗證
+    import time
+    import random
+    import pythoncom
+
+    if sleep is None:
+        sleep = time.sleep
+    if rand is None:
+        rand = random.random
+
+    k = 0
+    while True:
+        try:
+            saveDocAs(doc, fpOut, fmt)
+            return k
+        except pythoncom.com_error as e:
+            if k >= retryCount or not isSaveConflict(e):
+                raise
+            k += 1
+            ms = retryInterval * (1 + rand())
+            print(f'save retry {k}/{retryCount} after {int(ms)} ms since SaveAs2 failed with {e.excepinfo[5]}', file=sys.stderr)
+            sleep(ms / 1000)
 
 
 def countOtherDocs(app, docsLeft):
@@ -136,7 +161,7 @@ def closeOwnWord(app, docs):
     if st == 'gone':
         return
     if st != 'ok' or nOther > 0:
-        print('Word instance is kept since ' + (f'{nOther} document(s) opened by another client' if st == 'ok' else 'its documents can not be checked'), file=sys.stderr)
+        note('Word instance is kept since ' + (f'{nOther} document(s) opened by another client' if st == 'ok' else 'its documents can not be checked'))
         return
 
     #Quit
@@ -147,121 +172,121 @@ def closeOwnWord(app, docs):
         pass
 
 
-def docxToPdf(fpIn, fpOut):
-    #docx轉pdf, 以Word COM自行轉檔, 轉出方式同第三方docx2pdf 0.1.8(Documents.Open後SaveAs, FileFormat=wdFormatPDF=17)
-    fpIn, fpOut = resolvePaths(fpIn, fpOut)
+def docxToPdfCore(app, docs, fpIn, fpOut, guard):
 
-    #DispatchEx, 每次另開獨立之Word實例(CoCreateInstanceEx, 實測已有其他Word時亦另起WINWORD)
-    #why: 第三方docx2pdf用Dispatch, 其會先以GetActiveObject連上已在執行之Word(他行程之轉檔或使用者開啟者), 轉完Quit即關掉對方之文件, 兩邊同時轉檔則互相失敗
-    app = wc.DispatchEx('Word.Application')
+    #openDoc, 以唯讀開啟: 本轉檔器只另存為pdf, 不存回輸入檔; 開啟之文件推入docs, 供docxToPdf以closeOwnWord關閉
+    #  輸出為.pdf而輸入為.docx, 兩者不可能同路徑(resolvePaths已驗副檔名), 故無須如其他轉檔器之「輸出即輸入須可寫」例外
+    doc = guard.openDoc(app, fpIn, True)
+    docs.append(doc)
 
-    #docs, 本行程開啟之文件
+    #SaveAs2
+    WdFormatPDF = 17 #wdFormatPDF=17 #https://learn.microsoft.com/zh-tw/office/vba/api/word.wdsaveformat
+    guard.willSave(fpOut)
+    saveAs2WithRetry(doc, fpOut, WdFormatPDF, SAVE_RETRY_COUNT_DEFAULT, SAVE_RETRY_INTERVAL_DEFAULT)
+
+
+def docxToPdf(fpIn, fpOut, guard):
+    #docx轉pdf並結束本行程所開之Word, 不拋錯, 回傳結果文字(success或error: ...); fpIn與fpOut須已由resolvePaths解析
+
+    app = None
+
+    #docs, 本行程開啟之文件, 由docxToPdfCore推入
     docs = []
 
-    #任一步驟(含下列設定)例外時亦須關閉已開啟之文件並結束本行程所開之Word, 否則殘留之WINWORD會使後續轉檔受影響
     try:
 
-        #正式版須隱藏
-        app.Visible = False
+        #DispatchEx, 每次另開獨立之Word實例(CoCreateInstanceEx, 實測已有其他Word時亦另起WINWORD)
+        #why: 第三方docx2pdf用Dispatch, 其會先以GetActiveObject連上已在執行之Word(他行程之轉檔或使用者開啟者), 轉完Quit即關掉對方之文件, 兩邊同時轉檔則互相失敗
+        app = wc.DispatchEx('Word.Application')
 
-        #不詢問使用者
-        app.DisplayAlerts = False
+        #attach, 隱藏, 不詢問, 停用巨集, 並認定其行程
+        guard.attach(app)
 
-        #Open, 以唯讀開啟(Open之參數依序為FileName, ConfirmConversions, ReadOnly): 本轉檔器只SaveAs至pdf, 不存回輸入檔
-        #  輸出為.pdf而輸入為.docx, 兩者不可能同路徑(resolvePaths已驗副檔名), 故無須如其他轉檔器之「輸出即輸入須可寫」例外
-        doc = app.Documents.Open(fpIn, False, True)
-        docs.append(doc)
+        docxToPdfCore(app, docs, fpIn, fpOut, guard)
 
-        #SaveAs
-        WdFormatPDF = 17 #wdFormatPDF=17 #https://learn.microsoft.com/zh-tw/office/vba/api/word.wdsaveformat
-        doc.SaveAs(fpOut, FileFormat=WdFormatPDF)
+        state = 'success'
 
-    finally:
+    except:
+        state = getErrorState()
+
+    #conclude, 結果已定
+    guard.conclude(state)
+
+    #任一步驟例外時亦須關閉已開啟之文件並結束本行程所開之Word, 否則殘留之WINWORD會使後續轉檔受影響
+    if app is not None:
         closeOwnWord(app, docs)
 
+    #finish, 已到時者停在此處, 由監看輸出逾時訊息並結束
+    guard.finish()
 
-def cv(fpIn, fpOut, opt):
-    out = ''
-
-    try:
-        docxToPdf(fpIn, fpOut)
-        out = 'ok'
-    except:
-        err=getError()
-        print(err)
-        
-    return out
+    return state
 
 
-def shellCv(fpIn, fpOut, opt):
-    
-    #cv
-    cv(fpIn, fpOut ,opt)
-    
+def core(b64, guard=None):
+    #解析輸入並轉檔, 不拋錯, 回傳結果文字
 
-def core(b64):
-    state=''
+    if guard is None:
+        guard = WordGuard()
 
     try:
 
         #b642str
         s=b642str(b64)
-        # print(s)
 
         #j2o
         o=j2o(s)
-        print(o)
 
         #params
-        fpIn=o['fpIn']
-        fpOut=o['fpOut']
-        opt=o['opt']
+        fpIn, fpOut = resolvePaths(o['fpIn'], o['fpOut'])
 
-        #shellCv
-        shellCv(fpIn, fpOut, opt)
+        #timeLimit, 時限毫秒, 自本行程開始起算; 大於0且至多2147483647之數才採用, 其餘(含省略, 0)為不限時
+        guard.begin(o.get('timeLimit'), [fpIn, fpOut])
 
-        state='success'
     except:
-        err=getError()
-        state='error: '+str(err["message"])
+        return getErrorState()
 
-    return state
+    #docxToPdf
+    return docxToPdf(fpIn, fpOut, guard)
 
 
 def run():
-    import sys
 
-    #由外部程序呼叫或直接給予檔案路徑
-    state=''
+    #stdout與stderr改為utf-8: Python寫pipe時預設用系統ANSI字碼頁(中文Windows為cp950), 呼叫端須猜編碼才能讀, 且訊息含cp950無法編碼之字元時print會拋UnicodeEncodeError;
+    #PyInstaller打包後不吃PYTHONIOENCODING與PYTHONUTF8, 只能於此設定
+    for f in (sys.stdout, sys.stderr):
+        try:
+            f.reconfigure(encoding='utf-8', errors='backslashreplace')
+        except:
+            pass
+
+    #guard, 時限自此起算
+    guard = WordGuard()
+
+    #由外部程序呼叫
     argv=sys.argv
-    #argv=['','']
     if len(argv)==2:
-        
-        #b64
-        b64=sys.argv[1]
-        
-        #core
-        state=core(b64)
-        
+        state=core(argv[1], guard)
     else:
-        #print(sys.argv)
         state='error: invalid length of argv'
-    
-    #print & flush
-    print(state)
-    sys.stdout.flush()
+
+    #釋放全部COM物件之參照(含因循環參照而未即時釋放者)
+    import gc
+    gc.collect()
+
+    #exit, 印結果並結束; 失敗時離開碼為1, 使呼叫端(如wsemi之execProcess)能直接以離開碼判定成敗, 不必解析輸出
+    guard.exit(state)
 
 
-if True:
-    #正式版
-    
+if __name__ == '__main__':
+    #正式版(PyInstaller打包後主程式之__name__亦為__main__); 以模組匯入時(測試以python載入本檔驗證saveAs2WithRetry等函數)不執行
+
     #run
     run()
-    
-    
+
+
 if False:
     #產生測試輸入b64
-    
+
     #inp
     inp={
         'fpIn':'ztmp.docx',
@@ -269,7 +294,7 @@ if False:
         'opt': {},
     }
     # print(o2j(inp))
-    
+
     #str2b64
     b64=str2b64(o2j(inp))
     print(b64)

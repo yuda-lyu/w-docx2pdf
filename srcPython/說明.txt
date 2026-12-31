@@ -5,14 +5,31 @@
 
 2.若有需要修改spec後，編譯指令改為對spec檔編譯: pyinstaller build.spec
 
-3.使用build.bat進行編譯(依cv.spec, 直接輸出至..\bin\cv.exe; 再手動複製一份至..\src\cv.exe, 見sgud規則R-BIN-07; 轉檔改以本檔cv.py自寫之Word COM, 不再依賴第三方docx2pdf套件, 見sgud規則R-WORD)
+3.使用build.bat進行編譯(依cv.spec, 直接輸出至..\bin\cv.exe; ..\src\cv.exe供舊版套件下載, 內容固定於1.0.103, 不得覆寫, 見sgud規則R-BIN-07; 轉檔以本夾之cv.py與wordGuard.py自寫之Word COM進行, 不依賴第三方docx2pdf套件, 見sgud規則R-WORD)
 
-8.編譯完複製cv.exe至bin，使用bin\run.bat執行，傳入的b64可將物件
+4.wordGuard.py為時限, 結束Word與清理之共通檔, 供多個轉檔器原檔複製使用, 不得於本套件改寫
+
+8.執行cv.exe時傳入一個引數, 為下列物件序列化成JSON字串(utf-8)再轉base64者
 {
-    'fpIn':'input.json',
-    'fpOut':'output.json'
+    "fpIn":"輸入docx檔之路徑, 副檔名須為.docx",
+    "fpOut":"輸出pdf檔之路徑, 副檔名須為.pdf; 為既有之資料夾時存為<輸入檔名>.pdf, 為空字串時存於輸入檔旁",
+    "opt":{},
+    "timeLimit":1800000
 }
-序列化成字串再轉base64即可
+opt目前未使用, 可省略; timeLimit為時限毫秒, 自cv.exe啟動起算, 大於0且至多2147483647之數才採用, 省略或0為不限時
+
+9.cv.exe之輸出(stdout與stderr皆為utf-8)
+成功: stdout印一行success, 離開碼0
+失敗: stdout印一行error: <原因>, 離開碼1; fpIn之完整路徑261字元以上者, 原因為Word returned no document and no reason, ...(260字元者為Word之「找不到您的檔案」)
+逾時: stdout印一行error: TimeoutError: conversion exceeded <毫秒> ms, 離開碼1; 所起之Word由cv.exe結束並清掉其於輸出夾所留之暫存檔(mso<16進位>.tmp), 無法確定可安全結束者予以保留
+stderr另有說明: Word instance is terminated(逾時而已結束Word), Word instance is kept since <理由>(保留Word), <數> resiliency item(s) can not be removed(下條所述之登錄項目清不掉), save retry <次>/5 after <毫秒> ms since SaveAs2 failed with <碼>(另存衝突而重試); 不影響成敗之判定
+
+10.逾時而結束Word後, 另清除登錄HKCU\Software\Microsoft\Office\<版本>\Word\Resiliency中本次所造成且指向本次之檔者, 他人之項目不動(見sgud規則R-WORD-11)
+StartupItems: 開檔期間被結束者所留, 下一個Word啟動時轉為DisabledItems, 此後開該檔即停在對話框
+DocumentRecovery: 已開啟文件而被結束者所留, 使用者下次開啟Word時據以列出可復原之文件
+DocumentRecovery之結構(2026-12-31, Word 16實測18筆皆同): 每份已開啟之文件一個子機碼, 名稱為8位16進位, 其內一個同名之REG_BINARY值. 值之第1至4位元組為4, 第5至8位元組為Word之行程代號, 第9至12位元組為路徑之字數(不含結尾), 第13位元組起為UTF-16LE之完整路徑(大小寫同開檔時所給), 其後為檔名之字數與檔名, 時刻等; 總長為奇數. 整數皆為低位元組在前
+何時有: 文件開成後才有, 開檔期間到時者沒有(只有StartupItems); 匯出pdf者只有輸入檔一筆, 沒有輸出檔; 未命名之新文件(未存檔)沒有. 文件關閉或Word正常結束時由Word自行移除
+被強制結束者留下; 其後任一Word啟動時接手行程已不在者, 把行程代號改為自己(子機碼名不變), 1秒內移除(以隱藏之自動化Word實測), DocumentRecovery已空者一併移除. 故只看行程代號與路徑會把他人先前所留, 恰為同一檔者當成本次所造成, 認定行程當下(尚未開檔)已有之子機碼須排除
 
 ----------------------------------------------------------------------
 參考

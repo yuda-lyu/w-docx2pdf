@@ -1,6 +1,6 @@
 # w-docx2pdf 現況
 
-(只記現況,不寫過程;過程見 `sgud/exp/experience.md`.最後更新:2026-12-31)
+(只記現況,不寫過程;過程見 `sgud/exp/experience.md`.最後更新:2027-01-01)
 
 ## 功能
 
@@ -10,23 +10,24 @@
 | **轉檔失敗之回報與暫存清除**:`cv.exe` 成功印 `success` 而離開碼 0,失敗印單行 `error: <原因>` 而離開碼 1(晚於 1.0.103;輸出皆 utf-8,不印輸入參數);`src/judgeConvertOutput.mjs` 為判定之單一擁有者,失敗 reject `[E_CONVERT_FAILED] 原因`(原因為 Word 之診斷,不回顯路徑),判成功後另驗輸出暫存檔存在且大小 > 0(兩模式共用);各種 reject 皆為字串;套件不自行輸出至主控台;所有返回路徑(含逾時)皆於 `finally` 清除本次之暫存項目,Office 模式之輸出暫存放於本次專屬之資料夾 | 已完成 | R-CONVERT-RESULT-01～06、R-CONVERT-TEMP-01～02 | `test/unit-judgeConvertOutput.test.mjs`(純函數)、`test/unit-WDocx2pdfCv.test.mjs`(替身 `cv.exe` 與 `soffice.exe`)、`test/unit-WDocx2pdfTemp.test.mjs`、`test/WDocx2pdf.test.mjs`〈when cv.exe fails internally〉(真 Word) |
 | **時限 `opt.timeout`**(晚於 1.0.103):預設 1800000 毫秒,0 為不限時,兩種模式皆適用.Office 模式由 `cv.exe` 自行到時並結束所起之 Word(只結束能確認為自己所起且沒有他人文件者),JS 端之時限(加 60000)只作後備;LibreOffice 模式由 `execProcess` 結束整個程序樹 | 已完成;LibreOffice 模式只以替身驗過 | R-INPUT-07、R-WORD-08～11、R-CONVERT-RESULT-05 | `test/unit-wordGuard.test.mjs`、`test/unit-cv.test.mjs`、`test/unit-WDocx2pdfCv.test.mjs`、`test/WDocx2pdf.test.mjs`⑤～⑧ |
 | **入口檢測與寫出**(1.0.85 起;每一段名稱、分享根、遠端具名管道、`fdTemp` 名稱之檢查為晚於 1.0.102):全部參數檢測先於任何副作用(`src/chkInput.mjs`);`fpOut` 與 `fpIn` 同一檔即拒(原會刪掉原 docx):路徑字串層含大小寫、分隔字元、`\\?\` 寫法,`fpOut` 已存在者另比檔案身分,別名(UNC 管理分享、8.3 短名、junction、硬連結)亦拒;`fpOut` 之形式與每一段名稱由 `chkPath`(`file`、`winName`)判定,裝置命名空間寫法拒收;`fdTemp`(名稱規則同)、`fpExeLibreOffice`(可為指向檔案之連結)給了而無效即拒;路徑於呼叫當下固定;建暫存夾、複製、寫出之失敗回字串 `<固定訊息> (code <錯誤碼>)`(沒有錯誤碼者附原因;1.0.103 以前為 `Error` 物件);寫出改 `fsCopyFileSafe`(原子取代);`judgeConvertOutput` 改用 `sep`;錯誤訊息不回顯傳入值.全部字樣見 README〈入口檢測之訊息〉(由測試逐一比對),破壞性變更見〈Breaking changes〉.成功時回傳與輸出內容不變 | 已完成 | R-INPUT-01～07、R-CONVERT-WRITE-01～02 | `test/unit-WDocx2pdfInput.test.mjs`(不需 Word,替身轉檔器 `test/tools/fakeSoffice.mjs`)、`test/WDocx2pdf.test.mjs`〈read-only fpOut〉(真 Word) |
-| 轉檔器 `cv.exe` 之 Word 取得與收尾:`DispatchEx` 每次另起實例、輸入唯讀開啟、只結束自己之實例(實例內有他人文件或無法判定時不 Quit);晚於 1.0.103 另有:一律停用巨集、不列入最近使用清單、另存衝突有界重試、以 `os._exit` 結束、到時結束 Word 後清掉輸出夾內之 `mso<16 進位>.tmp`,與登錄 `Word\Resiliency` 之 `StartupItems`、`DisabledItems`、`DocumentRecovery` 內本次所造成之項、輸入路徑過長時之明確訊息.共通部分為 `srcPython/wordGuard.py`(自範本原檔複製,不得於本套件改寫) | 完成;`bin/cv.exe` 與清單已換新(見下) | R-WORD-01～16 | `test/WDocx2pdf.test.mjs`〈Word instance isolation〉12 案、`test/unit-cv.test.mjs`、`test/unit-wordGuard.test.mjs` |
+| 轉檔器 `cv.exe` 之 Word 取得與收尾:`DispatchEx` 每次另起實例、輸入唯讀開啟、只結束自己之實例(實例內有他人文件時不 Quit 亦不結束);文件關不掉、Quit 拋錯或讀不到文件者,由轉檔器確認 Word 結束,至多約 30 秒;開檔拋錯而文件其實已開啟者亦關閉(晚於 1.0.104);晚於 1.0.103 另有:一律停用巨集、不列入最近使用清單、另存衝突有界重試、以 `os._exit` 結束、到時結束 Word 後清掉輸出夾內之 `mso<16 進位>.tmp`,與登錄 `Word\Resiliency` 之 `StartupItems`、`DisabledItems`、`DocumentRecovery` 內本次所造成之項、輸入路徑過長時之明確訊息.共通部分為 `srcPython/wordGuard.py`(四個以 COM 驅動 Word 之轉檔器位元相同,不得只於本套件改寫) | 完成;`bin/cv.exe` 與清單已換新(見下) | R-WORD-01～16 | `test/WDocx2pdf.test.mjs`〈Word instance isolation〉13 案、`test/unit-cv.test.mjs`、`test/unit-wordGuard.test.mjs` |
 | `WDocx2pdf`:`mode='LibreOffice'`:每次呼叫用專屬之使用者設定檔資料夾(晚於 1.0.102),結束後清除 | 可用;本機未裝 LibreOffice,以替身啟動檔測本套件之流程,**未於真機驗證** | R-CONVERT-PROFILE-01 | `test/unit-WDocx2pdfTemp.test.mjs`、`test/unit-WDocx2pdfInput.test.mjs` |
 | 文件範例(README、JSDoc、`g.mjs`)可原樣執行 | 完成 | R-DOC-01 | `test/unit-docExamples.test.mjs` |
-| 外部執行檔 `cv.exe`:釘選模式,清單 `bin/manifest.json`(`sha256`、`size` 為現行 `bin/cv.exe`;`commit` 待含該檔之提交產生後更新,見下),首次使用才下載,快取 `bin-cache/`,支援 `W_BIN_CACHE`／`W_BIN_MIRROR`／`W_BIN_OFFLINE` | 完成 | R-BIN-01～09 | `test/unit-binManifest.test.mjs`(T1、T2)、`test/unit-ensureBins.test.mjs`(T3～T7);T8 不適用 |
+| 外部執行檔 `cv.exe`:釘選模式,清單 `bin/manifest.json`(`sha256`、`size` 為現行 `bin/cv.exe`;`commit` 為含該檔之提交),首次使用才下載,快取 `bin-cache/`,支援 `W_BIN_CACHE`／`W_BIN_MIRROR`／`W_BIN_OFFLINE` | 完成 | R-BIN-01～09 | `test/unit-binManifest.test.mjs`(T1、T2)、`test/unit-ensureBins.test.mjs`(T3～T7);T8 不適用 |
 | `ensureBins()` 匯出:`w-docx2pdf/src/ensureBins.mjs`、`WDocx2pdf.ensureBins` | 完成 | R-BIN-05 | `test/unit-ensureBins.test.mjs` |
 | `autoDownloadFiles()`(舊公開子路徑) | 保留為相容轉接,回傳 `{ fpExe }` | R-BIN-06 | `test/unit-ensureBins.test.mjs` |
 
 ## 執行檔換版
 
-- 現行 `bin/cv.exe`(2026-12-31 重建;Python 3.14.3、PyInstaller 6.22.3、pywin32 312):sha256 `9e6283caa15c46d0507db26f6efae7f19c771ed7a50c4cd893bfaae7e1156266`,9744883 位元組.
-- **待辦:`bin/manifest.json` 之 `commit`** 仍為前版執行檔之提交(`ba266e1d…`),須於含新 `bin/cv.exe` 之提交推出後以 `toolg/genBinManifest.mjs` 重產;在此之前安裝者自 GitHub 取得之檔與清單之雜湊不符,不可發布.
+- 現行 `bin/cv.exe`(2027-01-01 重建;Python 3.14.3、PyInstaller 6.22.3、pywin32 312):sha256 `7909f568ebcd0e7155b54ffe68397f0b34379c092e7074c3288022ecadca93de`,9743960 位元組.
+- `bin/manifest.json` 之 `commit` 為含現行 `bin/cv.exe` 之提交,自 GitHub 取得之內容與清單相符.換版次序:先提交並推出執行檔,再以 `toolg/genBinManifest.mjs` 重產清單,重跑全套後發布.
 - `src/cv.exe` 固定為 1.0.103 之執行檔(sha256 `e7542543890f423a6e23baaa25372328a8ae8334ad0f01dc4a531de4e6d827bd`,9517102 位元組),供舊版下載,不再與 `bin/cv.exe` 相同(R-BIN-07).
 
 ## 已知缺口與待辦
 
+- JS 端後備時限結束轉檔器時,系統暫存夾內留下一個 `_MEI*`(README〈已知限制〉);`execProcess` 之 `useTmpFolder` 不採用(2027-01-01 裁定),因 Word 繼承轉檔器之 `TEMP`,其自身之暫存檔會落入該專用夾並隨之被刪(w-html2docx 回饋 #32).
 - **待辦:LibreOffice 真機驗證**——專屬設定檔(`-env:UserInstallation`)之首次建立耗時、結束後能否於重試時限內刪除、已開啟 LibreOffice 時之行為,皆只以替身驗過.
-- **待辦:`getFileId` 改用 wsemi 之 `fsIsSameFile`**(已公開;待主控安排,同 w-docx-split).
+- `getFileId` 維持自寫,不改用 wsemi 之 `fsIsSameFile`(2026-12-31 裁定,同 w-docx-split):後者對「無法判定」只有一個回傳值,而本套件對「檔案系統不提供檔案識別碼」放行、對「狀態讀不到」拒收.
 - `cv.exe` 被外部強制結束,或 `cv.exe` 逾後備時限而由 JS 端結束時,所起之 Word 會留在背景;呼叫端之 node 行程被強制結束時 `cv.exe` 仍依其時限結束 Word,但 `fdTemp` 內之暫存項目留下(README〈逾時〉).
 - `fpOut`≠`fpIn` 之判定:路徑字串(`fpOut` 不存在者)＋檔案身分(`fpOut` 已存在者,跟隨連結之 `dev:ino`,已防 UNC 管理分享、8.3 短名、junction、硬連結);限制見 R-INPUT-02.
 - `fpOut` 檔名超過約 225 字元者,入口不擋而於寫出時失敗;Office 模式之 `fdTemp` 絕對路徑至多 223 字元(R-CONVERT-TEMP-02),入口不擋而由轉檔器回報(輸出路徑過長者「字串超過 255 個字元」,輸入路徑亦過長者 `Word returned no document and no reason, …`);唯讀或被開著之 `fpOut` 回報失敗而不覆蓋(R-CONVERT-WRITE、R-INPUT-03 已知限制;回饋 #9、#19).
@@ -43,6 +44,7 @@
 
 ## 最近一次驗證
 
+- **2027-01-01(晚於 1.0.104;轉檔失敗後不再留下 Word,重建 `bin/cv.exe`)**:`npm test` 為 191 passing、1 pending、0 failing(略過者為檔案符號連結之案,本機無建立權限).重建前後之 `cv.exe` 對拍,pdf 去除時間與檔案識別碼後逐位元相同,耗時沒有變慢.
 - **dp2039c(2026-12-31,接續 dp2039b;共通檔一併清除 `DocumentRecovery`、重建 `bin/cv.exe`)**
   - 全套 `npm test`(經測試鎖,含真 Word 之案):165 passing／0 failing／1 pending(同下).
   - 共通檔逐項改回 15 式,皆轉紅.改前之程式跑新案:`unit-wordGuard` 新增之 6 案、真 Word 之⑤⑧ 紅(⑥ 為開檔期間到時,本來就沒有這類項目,改前亦綠).

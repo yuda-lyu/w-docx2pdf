@@ -3,13 +3,13 @@
   "pkg": "w-docx2pdf",
   "mode": "pinned",
   "repo": "yuda-lyu/w-docx2pdf",
-  "commit": "8101b357054edd15c445aeaa98724432cd0dafe0",
+  "commit": "8f13008984f8b5557ff32acdd3ef89d593e6929c",
   "files": [
     {
       "name": "cv.exe",
       "path": "bin/cv.exe",
-      "sha256": "9e6283caa15c46d0507db26f6efae7f19c771ed7a50c4cd893bfaae7e1156266",
-      "size": 9744883
+      "sha256": "7909f568ebcd0e7155b54ffe68397f0b34379c092e7074c3288022ecadca93de",
+      "size": 9743960
     }
   ]
 }

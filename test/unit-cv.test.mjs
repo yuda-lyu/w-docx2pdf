@@ -1,7 +1,7 @@
 import fs from 'fs'
 import path from 'path'
 import assert from 'assert/strict'
-import { spawnSync } from 'child_process'
+import { spawn, spawnSync } from 'child_process'
 
 
 //srcPython/cv.py之流程與結果輸出, 規則見sgud/rule/rulebook_word.md, rulebook_convert.md
@@ -130,6 +130,118 @@ describe('cv.py(以假Word物件驗證, 不啟動Word)', function() {
         assert.deepEqual(run('error', [b64(inp)]), { code: 1, out: ['error: 原因 𠮷 😀 \\ud800 第二行 末'], err: ['說明 𠮷 😀'] })
         assert.deepEqual(run('ok', []), { code: 1, out: ['error: invalid length of argv'], err: [] })
         assert.deepEqual(run('ok', ['a', 'b']), { code: 1, out: ['error: invalid length of argv'], err: [] })
+    })
+
+    //closing, 收尾之情境: 轉換成功或失敗(另存時拋錯)後, 依flags令收尾各步拋錯, 停住或有他人之文件; resolve轉檔器之輸出(形式同run), 其stderr含quit(呼叫了Quit)與結束前Word之有無
+    let closing = (flags) => new Promise((resolve, reject) => {
+        let p = spawn('python', ['-I', '-B', fpProbe, fpPy, '--run', `closing:${flags}`, b64(inp)], { windowsHide: true, timeout: 60000, stdio: ['ignore', 'pipe', 'pipe'] })
+        let bs = { stdout: [], stderr: [] }
+        for (let k of Object.keys(bs)) {
+            p[k].on('data', (d) => bs[k].push(d))
+        }
+        p.on('error', reject)
+        p.on('close', (code) => {
+            let dec = (b) => new TextDecoder('utf-8').decode(Buffer.concat(b)).split(/\r?\n/).filter((v) => v !== '')
+            resolve({ code, out: dec(bs.stdout), err: dec(bs.stderr) })
+        })
+    })
+
+    //assertClosing, 各情境互不相干, 同時執行後逐一斷言; cases為[flags, 應有之輸出]
+    let assertClosing = async (cases) => {
+        let rs = await Promise.all(cases.map(([flags]) => closing(flags)))
+        cases.forEach(([flags, expected], i) => {
+            assert.deepEqual(rs[i], expected, `[${flags}] ${JSON.stringify(rs[i])}`)
+        })
+    }
+    let failed = (err) => ({ code: 1, out: [`error: ${reasonOf(-2146819189, '無效指令')}`], err })
+    let ok = (err) => ({ code: 0, out: ['success'], err })
+
+    it('R-WORD-02 收尾各步皆正常者不等Word之行程消失即結束, 不論轉換之成敗', async function() {
+        this.timeout(120000)
+        await assertClosing([
+            ['', ok(['quit', 'word alive'])],
+            ['convert-fails', failed(['quit', 'word alive'])],
+        ])
+    })
+
+    it('R-WORD-02 文件關不掉, Quit拋錯, 或兩者皆是: 結束本行程所起之Word, 原來之失敗原因不變; 轉換已成功者仍為成功', async function() {
+        this.timeout(120000)
+        await assertClosing([
+            ['convert-fails,close-raises,quit-raises', failed(['quit', 'Word instance is terminated', 'word gone'])],
+            ['convert-fails,quit-raises', failed(['quit', 'Word instance is terminated', 'word gone'])],
+            ['convert-fails,close-raises,quit-ignored', failed(['quit', 'Word instance is terminated', 'word gone'])],
+            ['close-raises,quit-raises', ok(['quit', 'Word instance is terminated', 'word gone'])],
+        ])
+    })
+
+    it('R-WORD-02 文件關不掉而Quit已接受: 等Word自行結束, 自行結束者不強制', async function() {
+        this.timeout(120000)
+        await assertClosing([
+            ['convert-fails,close-raises', failed(['quit', 'word gone'])],
+        ])
+    })
+
+    it('R-WORD-02 有他人之文件者不Quit亦不結束; Quit拋錯而只有視窗看得到他人之文件者亦保留; 行程未認定者保留; 皆於stderr寫明而失敗原因不變', async function() {
+        this.timeout(120000)
+        await assertClosing([
+            ['convert-fails,close-raises,other-doc', failed(['Word instance is kept since 1 document(s) opened by another client', 'word alive'])],
+            ['convert-fails,close-raises,quit-raises,other-window', failed(['quit', 'Word instance is kept since 1 document(s) opened by another client', 'word alive'])],
+            ['convert-fails,close-raises,quit-raises,unidentified', failed(['quit', 'Word instance is kept since its process is not identified', 'word alive'])],
+        ])
+    })
+
+    it('R-WORD-02 無法經COM盤點文件者不Quit, 改以視窗判定: 沒有他人之文件者結束Word, 有者保留; 實例已失聯者先等其自行結束, 行程不消失者才結束之', async function() {
+        this.timeout(120000)
+        await assertClosing([
+            ['convert-fails,busy', failed(['Word instance is terminated', 'word gone'])],
+            ['convert-fails,busy,other-window', failed(['Word instance is kept since 1 document(s) opened by another client', 'word alive'])],
+            ['convert-fails,gone', failed(['Word instance is terminated', 'word gone'])],
+            ['convert-fails,gone-exits', failed(['word gone'])],
+        ])
+    })
+
+    //openFailed, 開輸入檔時Word拋錯之輸出; notOpened, 未開啟文件之輸出
+    let openFailed = (err) => ({ code: 1, out: [`error: ${reasonOf(-2146822286, 'Word 無法開始事件。')}`], err })
+    let notOpened = (msg, err) => ({ code: 1, out: [`error: ${msg}`], err })
+    let kept = 'Word instance is kept since 1 document(s) opened by another client'
+
+    it('R-WORD-02, 16 開輸入檔拋錯或回傳空值而該檔其實已開啟: 關閉該檔並結束Word, 原來之失敗原因不變; 關不掉或Quit拋錯者照常回收', async function() {
+        this.timeout(120000)
+        await assertClosing([
+            ['open-raises', openFailed(['quit', 'word alive'])], //沒有開啟者
+            ['open-raises,opened', openFailed(['quit', 'word alive'])],
+            ['open-none,opened', notOpened('Word returned no document and no reason, a common cause is that the full path is too long (Word opens paths of up to 259 characters)', ['quit', 'word alive'])],
+            ['open-raises,opened,close-raises', openFailed(['quit', 'word gone'])],
+            ['open-raises,opened,close-raises,quit-raises', openFailed(['quit', 'Word instance is terminated', 'word gone'])],
+        ])
+    })
+
+    it('R-WORD-02, 16 開輸入檔拋錯而該檔其實已開啟, 其後列舉文件不返回或讀取失敗: 至多逾收尾之上限即結束Word, 原來之失敗原因不變', async function() {
+        this.timeout(120000)
+        await assertClosing([
+            ['open-raises,opened,list-hangs', openFailed(['Word instance is terminated', 'word gone'])],
+            ['open-raises,opened,busy', openFailed(['Word instance is terminated', 'word gone'])],
+            ['open-raises,opened,busy-first', openFailed(['Word instance is terminated', 'word gone'])], //其後讀得到者亦不可把該檔當成他人之文件
+            ['open-raises,opened,busy-first,other-window', openFailed([kept, 'word alive'])],
+            ['open-raises,opened,gone-exits', openFailed(['word gone'])], //實例已失聯者先等其自行結束, 不強制結束
+        ])
+    })
+
+    it('R-WORD-02, 16 他人之文件不受影響: 開輸入檔拋錯時他人另開之文件不關閉且保留Word; 開檔前他人已開同名文件者, 不開檔亦不關閉它', async function() {
+        this.timeout(120000)
+        await assertClosing([
+            ['open-raises,opened,other-doc', openFailed([kept, 'word alive'])],
+            ['before', notOpened('a document with the same file name has already been opened in this Word instance by another client', [kept, 'word alive'])],
+        ])
+    })
+
+    it('R-WORD-02 Close, Quit或釋放COM物件不返回而未給時限者, 逾收尾之上限即結束Word並照原結果回報', async function() {
+        this.timeout(120000)
+        await assertClosing([
+            ['convert-fails,close-hangs', failed(['Word instance is terminated', 'word gone'])],
+            ['quit-hangs', ok(['quit', 'Word instance is terminated', 'word gone'])],
+            ['quit-ignored,release-hangs', ok(['quit', 'Word instance is terminated', 'word gone'])],
+        ])
     })
 
     it('R-WORD-08 開檔不返回時依timeLimit到時結束: 只印逾時訊息, 離開碼1', function() {

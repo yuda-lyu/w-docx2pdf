@@ -90,7 +90,8 @@ function esc(s) {
 }
 
 
-function genDocx({ title = 'docx', pages = 1, linkUrl = '', templateUrl = '' } = {}) {
+//genDocx, size大於0時各頁之文字為該字級(點)
+function genDocx({ title = 'docx', pages = 1, linkUrl = '', templateUrl = '', size = 0 } = {}) {
     let ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"'
     let picture = `<w:p><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="914400" cy="914400"/><wp:docPr id="1" name="Picture 1"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="0" name="hold.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:link="rId1"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`
     let body = []
@@ -98,7 +99,7 @@ function genDocx({ title = 'docx', pages = 1, linkUrl = '', templateUrl = '' } =
         if (i > 1) {
             body.push('<w:p><w:r><w:br w:type="page"/></w:r></w:p>')
         }
-        body.push(`<w:p><w:r><w:t>${esc(i === 1 ? title : `${title} page ${i}`)}</w:t></w:r></w:p>`)
+        body.push(`<w:p><w:r>${size > 0 ? `<w:rPr><w:sz w:val="${size * 2}"/></w:rPr>` : ''}<w:t>${esc(i === 1 ? title : `${title} page ${i}`)}</w:t></w:r></w:p>`)
         if (i === 1 && linkUrl !== '') {
             body.push(picture)
         }

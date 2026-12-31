@@ -182,6 +182,7 @@ test()
 | `Word instance can not be terminated`、`Word instance can not be recovered: …` | 結束該 Word 時失敗 | 同上 |
 | `cv.exe did not end by itself and is terminated, its Word instance may be left` | 轉檔程式逾時限 60 秒仍未自行結束,由本套件強制結束(時限加 60 秒不超過計時器之上限 2147483647 毫秒,`opt.timeout` 接近該值者多等之時間較短) | 同上 |
 
+- 轉檔之成敗已定而 Word 關不掉(停在訊息視窗或沒有回應)者,不論 `opt.timeout`,至多約 30 秒即由轉檔程式結束本次所起之 Word,回傳值或 reject 之原因維持該次轉檔原來者;其他程式在同一個 Word 內開了文件,或無法確認該 Word 為本次所起者保留.
 - `cv.exe` 被外部強制結束(如自工作管理員)時,它所起之 Word 可能留在背景,須自工作管理員結束.
 - 轉檔期間強制結束呼叫本套件之 node 行程者,`cv.exe` 仍會轉完或於到時結束其所起之 Word(`opt.timeout` 為 0 時不會到時);但沒有程式清除 `opt.fdTemp` 內本次之暫存項目(含輸入複本),須自行刪除.
 - `mode='LibreOffice'` 之時限以替身程式測試,**未於真機驗證**.
@@ -191,8 +192,18 @@ test()
 - **`mode='MicrosoftOffice'` 時,`opt.fdTemp` 之絕對路徑至多 223 字元**(本套件於其內放置輸入複本,該檔之完整路徑逾 259 字元時 Word 無法開啟);逾此者轉檔失敗,224 字元時得 `[E_CONVERT_FAILED]` 加 Word 之「找不到您的檔案」,更長者得 `[E_CONVERT_FAILED] Word returned no document and no reason, a common cause is that the full path is too long (Word opens paths of up to 259 characters)`.未給 `opt.fdTemp` 時即為工作目錄之路徑加 `\_convertTempPdf`.`fpIn` 與 `fpOut` 之長度不受此限.
 - **LibreOffice 模式使用本次專屬之設定檔**:每次呼叫於 `opt.fdTemp` 內另建一個使用者設定檔資料夾(`-env:UserInstallation`),結束後刪除,故不與已開啟之 LibreOffice 或同時進行之呼叫互相干擾.LibreOffice 之個人設定(如字型取代表)因此不套用,每次建立設定檔亦需時間.此作法以替身程式測試,**未於真機驗證**.
 - **轉完才失敗之輸出路徑**:`fpOut` 之檔名(含副檔名)超過約 225 字元時,入口不擋,於寫出時得 `failed to write fpOut`(寫出時先於同資料夾建立 `<檔名>.<序號>.tmp`,檔名上限為 255 字元).
+- **轉檔器由後備時限結束時**(`mode='MicrosoftOffice'`;逾 `opt.timeout` 60 秒仍未自行結束,見〈逾時〉),系統暫存夾內會留下一個 `_MEI` 起首之資料夾,可自行刪除.
 
 ## Breaking changes
+
+### 晚於 1.0.104
+
+| 情形 | 1.0.104 以前 | 晚於 1.0.104 | 使用端怎麼改 |
+|---|---|---|---|
+| 轉檔失敗而 Word 停在訊息視窗,或 Word 於開啟 `fpIn` 時回報錯誤而檔案其實已開啟(如字級極大之 docx) | reject 後該 Word 留下 | reject 之原因不變,本次所起之 Word 結束 | 無須修改;曾自行清除殘留之 Word 者可移除該步驟 |
+| 其他程式先前已在轉檔程式所起之 Word 內開啟與 `fpIn` 同名之文件 | 為同一個檔者,改為唯讀並於結束時關閉該文件;為同名之他檔者,Word 跳出視窗而停住 | reject,原因為 `a document with the same file name has already been opened in this Word instance by another client`,該文件不動 | 無須修改;重試即可 |
+
+成功時之回傳值 `'ok'` 與 pdf 之內容不變.
 
 ### 晚於 1.0.103
 

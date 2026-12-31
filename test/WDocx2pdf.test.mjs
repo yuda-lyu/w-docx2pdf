@@ -752,6 +752,45 @@ describe('WDocx2pdf Word instance isolation', function() {
         await assertNoVisible(iw)
     })
 
+    it('⑪Word於開檔時拋錯而該檔其實已開啟者(R-WORD-02, 16; 文字之字級為1638點): 回報Word原來之錯誤, 返回後自己之WINWORD已不在, 不留文件復原紀錄, 輸出與可見視窗; 他行程之Word不受影響, 其後照常轉檔', async function() {
+        this.timeout(180000)
+        let iw = watch.lines.length
+        let fdT = path.join(fdTmp, 'raised')
+        fs.mkdirSync(fdT)
+        let fpIn = genDoc('raised/in', { title: 'Word instance raised', size: 1638 })
+        let h = await startHeldWord(fpStopOf('held-raised'))
+        try {
+            let rec0 = listRecoveryItems()
+
+            //同一輸入檔連續2次: 前一次若留下Word或停用項目, 後一次會停住
+            for (let i = 0; i < 2; i++) {
+                let t0 = Date.now()
+                let r = await conv(fpIn, 'raised')
+                let ms = Date.now() - t0
+
+                //規格: 錯誤為開檔時Word所拋者(scode -2146822286, 「Word 無法開始事件」), 沒有收尾之說明(Word未被保留, 亦不需強制結束)
+                assert.strict.deepEqual([false, true, false], [r.ok, r.err.includes('-2146822286'), r.err.includes('Word instance')], r.err)
+
+                //規格: Word由轉檔器關閉文件後自行結束(不等收尾之上限30秒), 文件復原紀錄與轉檔前相同, 沒有輸出與暫存檔
+                assert.strict.ok(ms < 30000, `${ms} ms`)
+                assert.strict.deepEqual([], await waitWordGone(newPids().filter((v) => v !== h.pid), 10000))
+                assert.strict.deepEqual(rec0, listRecoveryItems())
+                assert.strict.deepEqual([['in.docx'], false, []], [fs.readdirSync(fdT), fs.existsSync(r.fpOut), fs.existsSync(fdTemp) ? fs.readdirSync(fdTemp) : []])
+            }
+            await assertHeldIntact(h)
+            let r = await conv(genDoc('raised/ok', { title: 'Word instance raised' }), 'raised')
+            assert.strict.deepEqual([true, ''], [r.ok, r.err])
+            assertPdf(r.fpOut, 1)
+        }
+        finally {
+            await h.stop()
+        }
+        assert.strict.deepEqual([], await waitWordGone(newPids()))
+
+        //規格: 不出現可見視窗
+        await assertNoVisible(iw)
+    })
+
 })
 
 

@@ -51,10 +51,10 @@ describe(`bin/manifest.json`, function() {
         }
     })
 
-    it(`should keep the legacy src/cv.exe in the repo for old versions, same bytes as bin/cv.exe (S2)`, async function() {
-        let a = await fsGetBinManifestEntry('bin/cv.exe')
-        let b = await fsGetBinManifestEntry('src/cv.exe')
-        assert.strict.deepStrictEqual([b.sha256, b.size], [a.sha256, a.size])
+    it(`should keep the legacy src/cv.exe in the repo for old versions, with its content fixed to that of 1.0.103 (S2)`, async function() {
+        //已發布之舊版自repo之src/cv.exe下載, 其輸出約定為舊版者(離開碼一律0), 故不隨bin/cv.exe更新
+        let e = await fsGetBinManifestEntry('src/cv.exe')
+        assert.strict.deepStrictEqual([e.sha256, e.size], ['e7542543890f423a6e23baaa25372328a8ae8334ad0f01dc4a531de4e6d827bd', 9517102])
     })
 
     it(`should not pack external executables into the npm package, only bin/manifest.json (S1, T1)`, function() {

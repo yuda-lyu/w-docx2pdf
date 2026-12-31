@@ -1,59 +1,54 @@
 import fs from 'fs'
 import path from 'path'
 import assert from 'assert'
-import judgeConvertOutput, { judgeConvertFile } from '../src/judgeConvertOutput.mjs'
+import judgeConvertOutput, { judgeProcessError, judgeTimeoutError, judgeConvertFile } from '../src/judgeConvertOutput.mjs'
 
 
-//純函數測試(不需Word): cv.exe不論成敗離開碼皆為0, 成敗只能依輸出判定(R-CONVERT-RESULT-01)
-//樣本取自真cv.exe + 真Word之實測輸出(首行為輸入參數字典之回顯, 轉檔例外時印錯誤字典單行且其後仍印success)
+//純函數測試(不需Word): cv.exe之輸出與離開碼之判定(R-CONVERT-RESULT-01)
+//樣本取自真cv.exe + 真Word之實測輸出(成功為單行success且離開碼0, 失敗為單行`error: <原因>`且離開碼1)
 describe('judgeConvertOutput', function() {
 
     let prefix = '[E_CONVERT_FAILED] '
-    let echo = `{'fpIn': 'C:\\\\secret\\\\in.docx', 'fpOut': 'C:\\\\secret\\\\out.pdf', 'opt': {}}`
     let reasonWord = `(-2147352567, '發生例外狀況。', (0, 'Microsoft Word', '檔案似乎已毀損。', 'wdmain11.chm', 25272, -2146822496), None)`
-    let errDict = `{'type': <class 'pywintypes.com_error'>, 'message': "${reasonWord}", 'traceback': [{'name': 'cv', 'filename': 'cv.py'}, {'name': 'docxToPdf', 'filename': 'cv.py'}, {'name': 'Open', 'filename': '<COMObject <unknown>>'}]}`
 
-    describe('success (output carries the "success" line and no failure marker)', function() {
+    describe('success (output carries the "success" line and no "error:" line)', function() {
 
-        it('judges the real success output (echo line + "success") as ok (R02: a valid conversion is not rejected)', function() {
-            assert.strict.deepStrictEqual(judgeConvertOutput(`${echo}\r\nsuccess\r\n`), { ok: true, msg: '' })
-            assert.strict.deepStrictEqual(judgeConvertOutput(`${echo}\nsuccess\n`), { ok: true, msg: '' })
+        it('judges the real success output as ok (R02: a valid conversion is not rejected)', function() {
+            assert.strict.deepStrictEqual(judgeConvertOutput('success\r\n'), { ok: true, msg: '' })
+            assert.strict.deepStrictEqual(judgeConvertOutput('success\n'), { ok: true, msg: '' })
             assert.strict.deepStrictEqual(judgeConvertOutput('success'), { ok: true, msg: '' })
         })
 
-        it('tolerates the stderr notice "Word instance is kept since ..." merged before or after the success line (R02, R-WORD-02)', function() {
-            let notice = 'Word instance is kept since 1 document(s) opened by another client'
-            assert.strict.equal(judgeConvertOutput(`${echo}\r\n${notice}\r\nsuccess\r\n`).ok, true)
-            assert.strict.equal(judgeConvertOutput(`${echo}\r\nsuccess\r\n${notice}\r\n`).ok, true)
-            assert.strict.equal(judgeConvertOutput(`${notice}\r\n\r\n  success  \r\n`).ok, true)
+        it('tolerates the stderr notices merged before or after the success line (R02, R-WORD-02, R-WORD-15)', function() {
+            for (let notice of [
+                'Word instance is kept since 1 document(s) opened by another client',
+                'save retry 1/5 after 375 ms since SaveAs2 failed with -2146823132',
+            ]) {
+                assert.strict.equal(judgeConvertOutput(`${notice}\r\nsuccess\r\n`).ok, true)
+                assert.strict.equal(judgeConvertOutput(`success\r\n${notice}\r\n`).ok, true)
+                assert.strict.equal(judgeConvertOutput(`${notice}\r\n\r\n  success  \r\n`).ok, true)
+            }
         })
 
-        it('counts failure markers only at the start of a line: the echo line may contain "error:" or a dict-like text inside a path (R02)', function() {
-            let echo2 = `{'fpIn': 'C:\\\\a error: b\\\\{'type': 1, 'message': 2, 'traceback': []}.docx', 'fpOut': 'x.pdf', 'opt': {}}`
-            assert.strict.equal(judgeConvertOutput(`${echo2}\r\nsuccess\r\n`).ok, true)
-            assert.strict.equal(judgeConvertOutput(`prefix ${errDict}\r\nsuccess\r\n`).ok, true)
+        it('counts the failure marker only at the start of a line (R02)', function() {
+            assert.strict.equal(judgeConvertOutput('notice error: x\r\nsuccess\r\n').ok, true)
         })
 
     })
 
-    describe('failure reported by the exe as an "error:" line (outer failure, exit code 0)', function() {
+    describe('failure reported by the exe as an "error:" line', function() {
 
         it('judges the invalid-argv output as failure with the code and the reason (R01)', function() {
             assert.strict.deepStrictEqual(judgeConvertOutput('error: invalid length of argv\r\n'), { ok: false, msg: `${prefix}invalid length of argv` })
         })
 
-        it('uses the text after "error:" as the reason (R01)', function() {
-            let r = judgeConvertOutput(`${echo}\r\nerror: 'cp950' codec can't encode character\r\n`)
-            assert.strict.equal(r.ok, false)
-            assert.strict.equal(r.msg, `${prefix}'cp950' codec can't encode character`)
+        it('uses the text after "error:" as the reason, and does not echo the other lines (R01, R04)', function() {
+            assert.strict.deepStrictEqual(judgeConvertOutput(`C:\\secret\\in.docx\r\nerror: ${reasonWord}\r\n`), { ok: false, msg: `${prefix}${reasonWord}` })
         })
 
-        it('gives a non-empty fixed reason when the "error:" line carries no text (R01)', function() {
+        it('gives a fixed reason when the "error:" line carries no text (e.g. AssertionError has an empty message) (R01)', function() {
             for (let s of ['error:', 'error:\r\n', 'error:   \r\n']) {
-                let r = judgeConvertOutput(s)
-                assert.strict.equal(r.ok, false, s)
-                assert.strict.equal(r.msg.startsWith(prefix), true, s)
-                assert.strict.equal(r.msg.length > prefix.length, true, s)
+                assert.strict.deepStrictEqual(judgeConvertOutput(s), { ok: false, msg: `${prefix}cv.exe reported an error` }, s)
             }
         })
 
@@ -69,89 +64,6 @@ describe('judgeConvertOutput', function() {
 
     })
 
-    describe('failure reported by the exe as the error dict line (conversion exception, the "success" line still follows, exit code 0)', function() {
-
-        it('judges the real failure output (echo + error dict + "success") as failure with the Word diagnosis as the reason (R01)', function() {
-            let r = judgeConvertOutput(`${echo}\r\n${errDict}\r\nsuccess\r\n`)
-            assert.strict.deepStrictEqual(r, { ok: false, msg: `${prefix}${reasonWord}` })
-        })
-
-        it('does not echo the input path or the rest of the output (R04)', function() {
-            let r = judgeConvertOutput(`${echo}\r\n${errDict}\r\nsuccess\r\n`)
-            assert.strict.equal(r.msg.includes('secret'), false)
-            assert.strict.equal(r.msg.includes('traceback'), false)
-            assert.strict.equal(r.msg.includes('success'), false)
-        })
-
-        it('restores the Python repr of the message: single-quoted with escaped quote, double-quoted, backslash, \\n, \\xNN, \\uNNNN', function() {
-            let mk = (reprMsg) => `{'type': <class 'x.err'>, 'message': ${reprMsg}, 'traceback': []}`
-            assert.strict.equal(judgeConvertOutput(mk(`'it\\'s bad'`)).msg, `${prefix}it's bad`)
-            assert.strict.equal(judgeConvertOutput(mk(`"it's \\"bad\\""`)).msg, `${prefix}it's "bad"`)
-            assert.strict.equal(judgeConvertOutput(mk(`'C:\\\\dir\\\\f.docx'`)).msg, `${prefix}C:\\dir\\f.docx`)
-            assert.strict.equal(judgeConvertOutput(mk(`'line1\\nline2\\tx'`)).msg, `${prefix}line1 line2 x`)
-            assert.strict.equal(judgeConvertOutput(mk(`'a\\x41b\\u4e2dc'`)).msg, `${prefix}aAb中c`)
-        })
-
-        it('keeps a message that itself contains ", \'traceback\': [" text (the last marker is the real one)', function() {
-            let s = `{'type': <class 'x.err'>, 'message': "a, 'traceback': [ b", 'traceback': [{'name': 'cv', 'filename': 'cv.py'}]}`
-            assert.strict.equal(judgeConvertOutput(s).msg, `${prefix}a, 'traceback': [ b`)
-        })
-
-        it('gives a non-empty fixed reason when the message is empty or its quotes are unbalanced (e.g. AssertionError has an empty message)', function() {
-            let mk = (reprMsg) => `{'type': <class 'AssertionError'>, 'message': ${reprMsg}, 'traceback': []}`
-            for (let s of [mk(`''`), mk(`""`), mk(`'  '`), mk(`abc`), mk(`'abc`)]) {
-                let r = judgeConvertOutput(`${s}\r\nsuccess\r\n`)
-                assert.strict.equal(r.ok, false, s)
-                assert.strict.equal(r.msg.startsWith(prefix), true, s)
-                assert.strict.equal(r.msg.length > prefix.length, true, s)
-                assert.strict.equal(r.msg.includes('traceback'), false, s)
-            }
-        })
-
-        it('takes the message from the first ", \'message\': " marker, and needs the two markers in order without overlap', function() {
-            let s = `{'type': <class 'x.err'>, 'message': "a, 'message': b", 'traceback': []}`
-            assert.strict.equal(judgeConvertOutput(s).msg, `${prefix}a, 'message': b`)
-
-            //缺其一, 次序相反, 或沒有結尾者不是錯誤字典: 無失敗標記亦無success行
-            let no = { ok: false, msg: `${prefix}cv.exe returned no success result` }
-            for (let v of [
-                `{'type': <class 'x.err'>, 'traceback': []}`,
-                `{'type': <class 'x.err'>, 'message': 'a'}`,
-                `{'type': 1, 'traceback': [], 'message': 'a', 'x': []}`,
-                `{'type': 1, 'message': 'a', 'traceback': []`,
-                ` x{'type': 1, 'message': 'a', 'traceback': []}`,
-            ]) {
-                assert.strict.deepStrictEqual(judgeConvertOutput(v), no, v)
-            }
-
-            //message為空而兩特徵相接者仍為錯誤字典, 用固定說明
-            assert.strict.equal(judgeConvertOutput(`{'type': 1, 'message': , 'traceback': []}`).msg, `${prefix}cv.exe reported an error`)
-        })
-
-        it('parses a very long line that repeats the marker in time proportional to its length', function() {
-            let mark = `, 'message': `
-            let mk = (kb) => `{'type': ${mark.repeat(Math.floor(kb * 1024 / mark.length))}x`
-            let t = process.cpuUsage()
-            let r = judgeConvertOutput(mk(256))
-            let u = process.cpuUsage(t)
-            assert.strict.deepStrictEqual(r, { ok: false, msg: `${prefix}cv.exe returned no success result` })
-
-            //平方時間之寫法於256KB逾3秒, 線性者不到1毫秒; 以本行程之CPU時間計, 不受他行程占用影響
-            let ms = (u.user + u.system) / 1000
-            assert.strict.equal(ms < 1000, true, `${ms} ms`)
-        })
-
-        it('fails closed: the error dict wins even when the "success" line comes before it', function() {
-            assert.strict.equal(judgeConvertOutput(`success\r\n${errDict}\r\n`).ok, false)
-        })
-
-        it('takes the first failure marker in output order as the reason, whether it is an error dict or an "error:" line', function() {
-            assert.strict.equal(judgeConvertOutput(`${errDict}\r\nerror: later\r\n`).msg, `${prefix}${reasonWord}`)
-            assert.strict.equal(judgeConvertOutput(`error: earlier\r\n${errDict}\r\n`).msg, `${prefix}earlier`)
-        })
-
-    })
-
     describe('fails closed on anything that is not the success output (R03)', function() {
 
         let msgNo = `${prefix}cv.exe returned no success result`
@@ -162,10 +74,6 @@ describe('judgeConvertOutput', function() {
             }
         })
 
-        it('judges the echo line without a result line as failure (the process died after printing it)', function() {
-            assert.strict.deepStrictEqual(judgeConvertOutput(`${echo}\r\n`), { ok: false, msg: msgNo })
-        })
-
         it('judges unknown output as failure and does not echo it (R04)', function() {
             let s = 'Traceback: C:\\secret\\input.docx failed'
             let r = judgeConvertOutput(s)
@@ -174,7 +82,7 @@ describe('judgeConvertOutput', function() {
         })
 
         it('requires the whole line to be "success" (lookalikes are not success)', function() {
-            for (let s of ['successful', 'not success', 'success: no', 'Success', 'SUCCESS', 'succes', 'xsuccess', `${echo} success`]) {
+            for (let s of ['successful', 'not success', 'success: no', 'Success', 'SUCCESS', 'succes', 'xsuccess', `{'fpIn': 'a'} success`]) {
                 assert.strict.equal(judgeConvertOutput(s).ok, false, s)
             }
         })
@@ -190,6 +98,69 @@ describe('judgeConvertOutput', function() {
             }
         })
 
+    })
+
+})
+
+
+//execProcess之reject字串(wsemi): 離開碼非0為`code[N]:\n<輸出>`, 時限到為`timeout[N ms]:\n<輸出>`, 未能啟動為`spawn[碼]:\n<訊息>`
+describe('judgeProcessError', function() {
+
+    let prefix = '[E_CONVERT_FAILED] '
+    let reasonWord = `(-2147352567, '發生例外狀況。', (0, 'Microsoft Word', '檔案似乎已毀損。', 'wdmain11.chm', 25272, -2146822496), None)`
+
+    it('takes the reason of the "error:" line out of a non-zero exit code, in the same form as before (R01)', function() {
+        assert.strict.equal(judgeProcessError(`code[1]:\nerror: ${reasonWord}\r\n`, 5000), `${prefix}${reasonWord}`)
+        assert.strict.equal(judgeProcessError('code[1]:\nerror: invalid length of argv\r\n', 5000), `${prefix}invalid length of argv`)
+        assert.strict.equal(judgeProcessError('code[1]:\nerror: \r\n', 5000), `${prefix}cv.exe reported an error`)
+        assert.strict.equal(judgeProcessError('code[1]:error: x', 5000), `${prefix}x`)
+    })
+
+    it('does not add the stderr notices nor any other output to a reason that is not a timeout (R04)', function() {
+        let out = [
+            'code[1]:',
+            'save retry 1/5 after 375 ms since SaveAs2 failed with -2146823132',
+            'Word instance is kept since 1 document(s) opened by another client',
+            'C:\\secret\\in.docx',
+            'error: x',
+            '',
+        ].join('\r\n')
+        assert.strict.equal(judgeProcessError(out, 5000), `${prefix}x`)
+        assert.strict.equal(judgeProcessError('code[1]:\nWord instance is terminated\nerror: a TimeoutError: b', 5000), `${prefix}a TimeoutError: b`)
+    })
+
+    it('R-WORD-10: adds what the converter did with its Word instance when the reason is the time limit', function() {
+        let mk = (...vs) => ['code[1]:', ...vs, ''].join('\r\n')
+        let e = 'error: TimeoutError: conversion exceeded 5000 ms'
+        let r = `${prefix}TimeoutError: conversion exceeded 5000 ms`
+        assert.strict.equal(judgeProcessError(mk('Word instance is terminated', e), 5000), `${r} (Word instance is terminated)`)
+        assert.strict.equal(judgeProcessError(mk(e, 'Word instance is kept since 1 document(s) opened by another client'), 5000), `${r} (Word instance is kept since 1 document(s) opened by another client)`)
+        assert.strict.equal(judgeProcessError(mk('Word instance a', 'C:\\secret', e, 'Word instance b'), 5000), `${r} (Word instance a; Word instance b)`)
+        assert.strict.equal(judgeProcessError(mk('save retry 1/5', e), 5000), r)
+    })
+
+    it('gives a fixed reason with the exit code when the converter died without an "error:" line, and does not echo its output (R03, R04)', function() {
+        assert.strict.equal(judgeProcessError('code[3221225477]:\nC:\\secret\\in.docx\r\n', 5000), `${prefix}cv.exe ended abnormally (exit code 3221225477)`)
+        assert.strict.equal(judgeProcessError('code[1]:\nsuccess\r\n', 5000), `${prefix}cv.exe ended abnormally (exit code 1)`)
+        assert.strict.equal(judgeProcessError('code[null]:\n', 5000), `${prefix}cv.exe ended abnormally (exit code null)`)
+    })
+
+    it('R-WORD-08: reports the backup time limit as a timeout, with opt.timeout rather than the backup limit', function() {
+        assert.strict.equal(judgeProcessError('timeout[65000ms]:\nsave retry 1/5', 5000), `${prefix}TimeoutError: conversion exceeded 5000 ms (cv.exe did not end by itself and is terminated, its Word instance may be left)`)
+    })
+
+    it('returns any other message as it is: the converter was not started, so it is not a conversion failure', function() {
+        for (let s of ['spawn[ENOENT]:\nspawn cv.exe ENOENT', 'invalid prog', '', 'x code[1]:\nerror: x', 'x timeout[1ms]:\n']) {
+            assert.strict.equal(judgeProcessError(s, 5000), s)
+        }
+    })
+
+    it('judgeTimeoutError: only a time limit is converted, the note is optional (LibreOffice mode gives none)', function() {
+        assert.strict.equal(judgeTimeoutError('timeout[5000ms]:\nx', 5000), `${prefix}TimeoutError: conversion exceeded 5000 ms`)
+        assert.strict.equal(judgeTimeoutError('timeout[5000ms]:\nx', 5000, 'n'), `${prefix}TimeoutError: conversion exceeded 5000 ms (n)`)
+        for (let s of ['code[5]:\ntimeout[1ms]:', 'spawn[ENOENT]:\n', '']) {
+            assert.strict.equal(judgeTimeoutError(s, 5000), null)
+        }
     })
 
 })

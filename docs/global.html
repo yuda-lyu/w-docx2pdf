@@ -146,7 +146,7 @@
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WDocx2pdf.mjs.html">WDocx2pdf.mjs</a>, <a href="WDocx2pdf.mjs.html#line69">line 69</a>
+        <a href="WDocx2pdf.mjs.html">WDocx2pdf.mjs</a>, <a href="WDocx2pdf.mjs.html#line80">line 80</a>
     </li></ul></dd>
     
 
@@ -292,7 +292,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入轉出pdf檔位置字串，須為非空白且可寫入之檔案路徑(不以分隔字元結尾，最末段為合法之Windows檔名，各段皆非Windows保留裝置名且不以點或空白結尾，非分享根、具名管道、<code>\\.\</code>裝置命名空間或磁碟區GUID等寫法)，不得與fpIn為同一檔或位於fpIn之下(先比路徑字串：大小寫、分隔字元與<code>\\?\</code>寫法視為同一檔；fpOut已存在者再比檔案身分：跟隨連結之磁碟區序號與檔案索引相同即為同一檔，UNC管理分享、8.3短名、經junction或連結到達者、硬連結皆拒；fpOut不存在或檔案系統不提供檔案索引時只有路徑字串可判)，已存在時須為一般檔案；上層資料夾不存在時自動建立</p></td>
+            <td class="description last"><p>輸入轉出pdf檔位置字串，須為非空白且可寫入之檔案路徑(不以分隔字元結尾，最末段為合法之Windows檔名，上層各段不含<code>&lt;&gt;:&quot;|?*</code>與控制字元，各段皆非Windows保留裝置名且不以點或空白結尾，不含孤立之代理碼元，非分享根、具名管道、<code>\\.\</code>裝置命名空間或磁碟區GUID等寫法)，不得與fpIn為同一檔或位於fpIn之下(先比路徑字串：大小寫、分隔字元與<code>\\?\</code>寫法視為同一檔；fpOut已存在者再比檔案身分：跟隨連結之磁碟區序號與檔案索引相同即為同一檔，UNC管理分享、8.3短名、經junction或連結到達者、硬連結皆拒；fpOut不存在或檔案系統不提供檔案索引時只有路徑字串可判)，已存在時須為一般檔案；上層資料夾不存在時自動建立</p></td>
         </tr>
 
     
@@ -395,7 +395,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入臨時檔資料夾位置字串，須為非空白字串，各段皆非Windows保留裝置名且不以點或空白結尾，不存在時自動建立；mode='MicrosoftOffice'時其絕對路徑只能含系統字碼頁可表示之字元(未給時含工作目錄之路徑)，否則Word未啟動即轉檔失敗，此時請給純英數之資料夾，預設'./_convertTempPdf'</p></td>
+            <td class="description last"><p>輸入臨時檔資料夾位置字串，須為非空白字串，上層各段不含<code>&lt;&gt;:&quot;|?*</code>與控制字元，各段皆非Windows保留裝置名且不以點或空白結尾，不含孤立之代理碼元，不存在時自動建立，預設'./_convertTempPdf'</p></td>
         </tr>
 
     
@@ -479,6 +479,46 @@
         </tr>
 
     
+
+        <tr>
+            
+                <td class="name"><code>timeout</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Number</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>1800000</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入轉檔時限毫秒數字，可用0至2147483647之數字或數字字串，0為不限時，自轉檔程式啟動起算(不含首次使用時下載cv.exe之時間)，其他值(含null)視為未給，預設1800000(30分鐘)</p></td>
+        </tr>
+
+    
     </tbody>
 </table>
 
@@ -508,7 +548,7 @@
 
         
 <div class="param-desc">
-    <p>回傳Promise，resolve回傳成功訊息'ok'，reject回傳錯誤訊息。reject之值有下列型態：參數檢測失敗為說明字串(如<code>invalid fpOut: must not be fpIn or a path under it</code>，只含參數名與規則、不含傳入之值，於建資料夾、複製、起轉檔程式前即回報)；mode='MicrosoftOffice'取不到cv.exe為<code>[code] 訊息</code>字串(code取自ensureBins，如<code>[E_HASH_MISMATCH] ...</code>；離線缺檔為<code>[E_OFFLINE_MISSING] </code>加檔名與固定說明，字串不帶路徑與sha256，放置位置請呼叫<code>ensureBins()</code>自其錯誤之<code>err.missing[]</code>(<code>cachePath</code>、<code>mirrorPath</code>)取得，詳見README〈外部執行檔〉)；轉檔程式無法執行或離開碼非0為execProcess之訊息字串(如<code>code[N]:\n...</code>)；轉檔失敗(如輸入非docx、docx損毀、Word無法開啟)為字串<code>[E_CONVERT_FAILED] 原因</code>，mode='MicrosoftOffice'時cv.exe不論成敗離開碼皆為0，故依其輸出判定，原因為Word之診斷(依系統字碼頁解碼，部分語系之系統可能無法還原而成亂碼，不影響成敗判定；不回顯輸入或輸出路徑，但Word之診斷可能自行含檔名)，轉檔程式報成功卻未產生輸出檔(或為空檔)時原因為固定說明；建立opt.fdTemp、複製輸入至其內、寫出至fpOut之檔案操作失敗為Error物件(訊息以<code>failed to create the temp folder</code>、<code>failed to copy the input file to the temp folder</code>、<code>failed to write fpOut</code>起首，系統錯誤碼如<code>EPERM</code>、<code>EBUSY</code>設於code；沒有錯誤碼者訊息另附固定之原因)。寫出至fpOut採原子取代：任何失敗皆不產生或覆蓋fpOut(既有之fpOut維持原內容)；fpOut為唯讀或被其他程式開著時回報失敗而不覆蓋。各返回路徑(含失敗)皆清除本次於opt.fdTemp內之輸入複本、輸出暫存檔與LibreOffice之專屬設定檔資料夾(被占用者重試數次，仍刪不掉者留在該處，不改變本次之結果)，不刪opt.fdTemp資料夾本身，不動他次呼叫之暫存檔。本函數沒有時限：轉檔程式不結束時Promise亦不落定</p>
+    <p>回傳Promise，resolve回傳成功訊息'ok'，reject回傳錯誤訊息字串，有下列型態：參數檢測失敗為說明字串(如<code>invalid fpOut: must not be fpIn or a path under it</code>，只含參數名與規則、不含傳入之值，於建資料夾、複製、起轉檔程式前即回報)；mode='MicrosoftOffice'取不到cv.exe為<code>[code] 訊息</code>(code取自ensureBins，如<code>[E_HASH_MISMATCH] ...</code>；離線缺檔為<code>[E_OFFLINE_MISSING] </code>加檔名與固定說明，字串不帶路徑與sha256，放置位置請呼叫<code>ensureBins()</code>自其錯誤之<code>err.missing[]</code>(<code>cachePath</code>、<code>mirrorPath</code>)取得，詳見README〈外部執行檔〉)；轉檔失敗(如輸入非docx、docx損毀、Word無法開啟)為<code>[E_CONVERT_FAILED] 原因</code>，mode='MicrosoftOffice'時原因為Word之診斷(不回顯輸入或輸出路徑，但Word之診斷可能自行含檔名)，轉檔程式報成功卻未產生輸出檔(或為空檔)、或mode='MicrosoftOffice'時異常結束者，原因為固定說明；逾opt.timeout為<code>[E_CONVERT_FAILED] TimeoutError: conversion exceeded &lt;毫秒&gt; ms</code>起首之字串，本次所起之轉檔程式與Word皆已結束，無法確定可安全結束該Word者予以保留並於其後括號內寫明理由，詳見README〈逾時〉；轉檔程式無法啟動為execProcess之訊息字串(如<code>spawn[ENOENT]:\n...</code>)，mode='LibreOffice'時離開碼非0者亦同(<code>code[N]:\n...</code>)；建立opt.fdTemp、複製輸入至其內、寫出至fpOut之檔案操作失敗為<code>&lt;訊息&gt; (code &lt;錯誤碼&gt;)</code>(訊息以<code>failed to create the temp folder</code>、<code>failed to copy the input file to the temp folder</code>、<code>failed to write fpOut</code>起首，錯誤碼為系統錯誤碼如<code>EPERM</code>、<code>EBUSY</code>；沒有錯誤碼者為<code>UNKNOWN</code>，訊息另附固定之原因)。寫出至fpOut採原子取代：任何失敗皆不產生或覆蓋fpOut(既有之fpOut維持原內容)；fpOut為唯讀或被其他程式開著時回報失敗而不覆蓋。各返回路徑(含失敗與逾時)皆清除本次於opt.fdTemp內之暫存項目(輸入複本、輸出暫存與LibreOffice之專屬設定檔資料夾；被占用者重試數次，仍刪不掉者留在該處，不改變本次之結果)，不刪opt.fdTemp資料夾本身，不動他次呼叫之暫存檔</p>
 </div>
 
 
@@ -877,7 +917,7 @@ test()
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Tue Dec 29 2026 21:06:06 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Thu Dec 31 2026 17:32:32 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

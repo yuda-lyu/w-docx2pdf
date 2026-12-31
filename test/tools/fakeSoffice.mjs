@@ -12,10 +12,12 @@ import { spawn, spawnSync } from 'child_process'
 //    `SLOW`: 建立設定檔後等0.8秒才產生輸出, 供並行之案重疊執行
 //    `FAIL`: 建立設定檔後以離開碼5結束, 不產生輸出
 //    `NO-OUTPUT`: 建立設定檔後以離開碼0結束, 不產生輸出
+//    `HANG`: 建立設定檔後另起一個子行程(同真LibreOffice之soffice.exe起soffice.bin), 兩者各於exe旁寫hang-<PID>.txt後停住20秒, 不產生輸出
 //    `WAIT-HELD`: 等exe旁出現held.flag(占用者已占住輸入複本, 至多20秒)才產生輸出
 //  占用者: `soffice.exe --hold <資料夾>`等該資料夾出現docx2pdf_*.docx即以不許刪除之方式開啟之並寫held.flag, 至exe旁出現release.flag(至多30秒)才放開
 let csSource = `
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Threading;
@@ -46,8 +48,14 @@ class FakeSoffice {
         }
         return 6;
     }
+    static int Hang(string exeDir) {
+        File.WriteAllText(Path.Combine(exeDir, "hang-" + Process.GetCurrentProcess().Id + ".txt"), "x");
+        Thread.Sleep(20000);
+        return 8;
+    }
     static int Main(string[] args) {
         string exeDir = AppDomain.CurrentDomain.BaseDirectory;
+        if (args.Length == 1 && args[0] == "--hang") { return Hang(exeDir); }
         if (args.Length == 2 && args[0] == "--hold") { return Hold(args[1], exeDir); }
         UTF8Encoding utf8 = new UTF8Encoding(false);
         File.WriteAllText(Path.Combine(exeDir, "args-" + Guid.NewGuid().ToString("N") + ".txt"), string.Join("\\n", args), utf8);
@@ -68,6 +76,12 @@ class FakeSoffice {
         if (text.StartsWith("SLOW")) { Thread.Sleep(800); }
         if (text.StartsWith("FAIL")) { return 5; }
         if (text.StartsWith("NO-OUTPUT")) { return 0; }
+        if (text.StartsWith("HANG")) {
+            ProcessStartInfo psi = new ProcessStartInfo(Process.GetCurrentProcess().MainModule.FileName, "--hang");
+            psi.UseShellExecute = false;
+            Process.Start(psi);
+            return Hang(exeDir);
+        }
         if (text.StartsWith("WAIT-HELD") && !WaitFile(Path.Combine(exeDir, "held.flag"), 20000)) { return 7; }
         string output = Path.Combine(outdir, Path.GetFileNameWithoutExtension(input) + ".pdf");
         File.WriteAllText(output, "%PDF-1.4 FAKE\\n" + text + "\\n%%EOF", utf8);
@@ -85,13 +99,14 @@ class FakeSoffice {
 let fpCsc = path.join(process.env.windir || 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe')
 
 
-//buildFakeSoffice, 於fd內編出替身exe, 回傳{ fpExe, runs(), args(), reset(), startHolder(資料夾) }; 編不出即拋錯(測試失敗, 不略過)
-//  runs為執行次數; args為各次執行之引數陣列(次序不定); reset清除執行紀錄與占用者之旗標; startHolder起占用者, 回傳{ release() }, release令其放開並等它結束, 回傳離開碼(0為曾占住)
+//buildFakeSoffice, 於fd內編出替身exe, 回傳{ fpExe, runs(), args(), hangPids(), reset(), startHolder(資料夾) }; 編不出即拋錯(測試失敗, 不略過)
+//  runs為執行次數; args為各次執行之引數陣列(次序不定); hangPids為HANG所起各行程之PID; reset清除執行紀錄與占用者之旗標; startHolder起占用者, 回傳{ release() }, release令其放開並等它結束, 回傳離開碼(0為曾占住)
 function buildFakeSoffice(fd) {
     fs.mkdirSync(fd, { recursive: true })
     let fpCs = path.join(fd, 'fake-soffice.cs')
     let fpExe = path.join(fd, 'soffice.exe')
     let flags = ['held.flag', 'release.flag'].map((v) => path.join(fd, v))
+    let hangFiles = () => fs.readdirSync(fd).filter((v) => /^hang-\d+\.txt$/.test(v))
     let argFiles = () => fs.readdirSync(fd).filter((v) => /^args-\w+\.txt$/.test(v)).map((v) => path.join(fd, v))
     fs.writeFileSync(fpCs, csSource, 'utf8')
     let r = spawnSync(fpCsc, ['/nologo', '/target:exe', `/out:${fpExe}`, fpCs], { windowsHide: true, encoding: 'utf8', timeout: 60000 })
@@ -106,8 +121,11 @@ function buildFakeSoffice(fd) {
         args: () => {
             return argFiles().map((fp) => fs.readFileSync(fp, 'utf8').split('\n'))
         },
+        hangPids: () => {
+            return hangFiles().map((v) => Number(v.replace(/\D/g, '')))
+        },
         reset: () => {
-            [...argFiles(), ...flags].forEach((fp) => fs.rmSync(fp, { force: true }))
+            [...argFiles(), ...hangFiles().map((v) => path.join(fd, v)), ...flags].forEach((fp) => fs.rmSync(fp, { force: true }))
         },
         startHolder: (fdWatch) => {
             let p = spawn(fpExe, ['--hold', fdWatch], { windowsHide: true, stdio: 'ignore' })

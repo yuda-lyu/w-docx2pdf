@@ -1,13 +1,13 @@
 import fs from 'fs'
 import path from 'path'
 import crypto from 'crypto'
-import { spawn } from 'child_process'
+import { spawn, spawnSync, execFileSync } from 'child_process'
 import w from 'wsemi'
 import assert from 'assert'
 import WDocx2pdf from '../src/WDocx2pdf.mjs'
 import { setBinEnv } from './tools/binEnv.mjs'
 import { writeDocx, startGetHoldServer } from './tools/docxFixture.mjs'
-import { sleep, wordPids, isAutomationWord, waitWordGone, killNewAutomationWords, clearDisabledItems, startHeldWord, startOpenBorrower, startVisibleWordWatch, startHoldServer } from './tools/wordInstance.mjs'
+import { sleep, wordPids, isAutomationWord, waitWordGone, killNewAutomationWords, listDisabledItems, listStartupItems, listRecoveryItems, clearDisabledItems, startHeldWord, startOpenBorrower, startVisibleWordWatch, startHoldServer } from './tools/wordInstance.mjs'
 
 
 function isWindows() {
@@ -94,6 +94,7 @@ describe('WDocx2pdf Word instance isolation', function() {
     //規格(排程第408項, 2026-11, 源自下游套件之調查): 轉檔器(cv.exe)每次另開獨立之Word實例(DispatchEx), 只結束本行程所開者, 輸入檔以唯讀開啟
     //  ①他行程已開之Word(含其未存內容)不被借用, 不被結束; ②兩行程轉檔(同時進行、一前一後交錯、同一輸入檔同時被兩個轉檔器開啟)皆成功;
     //  ③例外路徑(來源開啟失敗, 另存失敗)亦只結束自己之實例且不殘留WINWORD; ④本行程之實例被他行程(舊寫法Dispatch)連上並開文件時, 轉完不結束該實例
+    //  ⑤⑥時限到時只結束自己所起之Word並清其殘留; ⑦該Word內有他行程之文件者不結束; ⑧匯出進行中到時; ⑨兩實例同刻另存; ⑩不列入最近使用清單
     //  他行程之Word以PowerShell經COM扮演(見tools/wordInstance.mjs), 一律隱藏; 本組須在無其他Word時執行(見before)
     //  各案以內含http連結圖之docx(tools/docxFixture.mjs)製造「轉檔進行中」之確定時點: Word開啟後向伺服器取圖, 伺服器扣住期間轉檔卡在匯出PDF(實測)
 
@@ -122,11 +123,34 @@ describe('WDocx2pdf Word instance isolation', function() {
         return writeDocx(path.join(fdTmp, `${name}.docx`), opt)
     }
 
-    //conv, 經WDocx2pdf轉檔並回傳{ ok, err, fpOut }, 不拋錯
-    let conv = async (fpIn, name) => {
+    //longPath, 於fd之下(必要時加一層資料夾)取完整路徑恰為n字元之檔名(單一名稱至多200餘字元), 其資料夾先建立
+    let longPath = (fd, n, ext) => {
+        let rest = n - fd.length - ext.length
+        let fdSub = rest > 200 ? path.join(fd, 's'.repeat(100)) : fd
+        fs.mkdirSync(fdSub, { recursive: true })
+        let fp = path.join(fdSub, 'x'.repeat(n - fdSub.length - 1 - ext.length) + ext)
+        assert.strict.deepEqual(n, fp.length)
+        return fp
+    }
+
+    //msgTooLong, 路徑過長而Word沒有回傳文件時, 轉檔器之訊息(R-WORD-16)
+    let msgTooLong = 'Word returned no document and no reason, a common cause is that the full path is too long (Word opens paths of up to 259 characters)'
+
+    //pyReady, 本機有python與pywin32(以轉檔器之python程式載入之案所需)
+    let pyReady = () => {
+        return spawnSync('python', ['-I', '-c', 'import pythoncom, win32com'], { windowsHide: true, timeout: 60000 }).status === 0
+    }
+
+    //leftAt, 指向fd之下各檔之停用項目, 開檔中之紀錄與文件復原紀錄(強制結束所留者); 須於起其他Word之前列出(見listRecoveryItems)
+    let leftAt = (fd) => {
+        return [...listDisabledItems(), ...listStartupItems(), ...listRecoveryItems()].filter((v) => v.fp.toLowerCase().startsWith(fd.toLowerCase()))
+    }
+
+    //conv, 經WDocx2pdf轉檔並回傳{ ok, err, fpOut }, 不拋錯; opt併入設定
+    let conv = async (fpIn, name, opt = {}) => {
         let fpOut = path.join(fdOut, `${name}.pdf`)
         let r = { ok: false, err: '', fpOut }
-        await WDocx2pdf(fpIn, fpOut, { fdTemp })
+        await WDocx2pdf(fpIn, fpOut, { fdTemp, ...opt })
             .then((v) => {
                 r.ok = v === 'ok'
             })
@@ -184,12 +208,12 @@ describe('WDocx2pdf Word instance isolation', function() {
         return wordPids().filter((v) => !pre.includes(v))
     }
 
-    //assertHeldIntact, H於轉檔後仍在, 其後連續2次讀取皆為文件數1且未存文字不變, 自始無讀取失敗
+    //assertHeldIntact, H於轉檔後仍在, 其後連續2次讀取皆為文件數不變且未存文字不變, 自始無讀取失敗
     let assertHeldIntact = async (h) => {
         let i = h.lines.length
         for (let k = 0; k < 2; k++) {
             let { i: j, line } = await h.waitLine(/^(DOCS|ERR)/, i)
-            assert.strict.deepEqual(`DOCS 1 ${h.text}`, line)
+            assert.strict.deepEqual(`DOCS ${h.docs} ${h.text}`, line)
             i = j + 1
         }
         assert.strict.deepEqual([], h.lines.filter((v) => /^(ERR|STDERR|SPAWNERR)/.test(v)))
@@ -317,17 +341,30 @@ describe('WDocx2pdf Word instance isolation', function() {
             let fpOk = genDoc('fail-ok', { title: 'Word instance fail', pages: 1 })
 
             //(a)來源開啟失敗, (b)另存失敗(來源已開啟後, 輸出資料夾不存在): 直接呼叫轉檔器(略過WDocx2pdf之存在檢查)
-            //  轉檔器沿用既有行為: 轉檔例外時印出錯誤字典(含'traceback'鍵, 僅例外時才印)並仍以離開碼0結束(由呼叫端以輸出檔是否存在判定), 故斷言輸出檔不存在與輸出含錯誤字典
+            //  規格(R-CONVERT-RESULT-02): 離開碼1, stdout只有一行`error: <原因>`(不印輸入與回溯), 不產生輸出檔
             let cases = [
                 { name: '(a)', inp: { fpIn: path.join(fdTmp, 'no-such.docx'), fpOut: path.join(fdOut, 'fail-a.pdf'), opt: {} } },
                 { name: '(b)', inp: { fpIn: fpOk, fpOut: path.join(fdOut, 'no-such-folder', 'fail-b.pdf'), opt: {} } },
             ]
             for (let c of cases) {
                 let rb = await runExe(prog, c.inp)
-                assert.strict.deepEqual(true, rb.out.includes('traceback'), `${c.name} ${rb.code} ${rb.out}`)
+                assert.strict.deepEqual([1, 1], [rb.code, rb.out.trim().split('\n').length], `${c.name} ${rb.code} ${rb.out}`)
+                assert.strict.match(rb.out, /^error: \S/, `${c.name} ${rb.code} ${rb.out}`)
+                assert.strict.deepEqual(false, /traceback|'fpIn'/i.test(rb.out), `${c.name} ${rb.out}`)
                 assert.strict.deepEqual(false, fs.existsSync(c.inp.fpOut), c.name)
 
                 //規格③: 每一例外之後他行程之Word皆仍在且文件不變
+                await assertHeldIntact(h)
+            }
+
+            //(c)來源之完整路徑過長(R-WORD-16): Word不拋錯而回傳空值, 轉檔器回報明確之原因(不含路徑); 259字元者可轉檔
+            for (let [n, ok] of [[259, true], [261, false], [300, false]]) {
+                let fp = longPath(path.join(fdTmp, 'long'), n, '.docx')
+                fs.copyFileSync(fpOk, fp)
+                let inp = { fpIn: fp, fpOut: path.join(fdOut, `long-${n}.pdf`), opt: {} }
+                let rc = await runExe(prog, inp)
+                assert.strict.deepEqual(ok ? [0, 'success'] : [1, `error: ${msgTooLong}`], [rc.code, rc.out.trim()], `${n}`)
+                assert.strict.deepEqual(ok, fs.existsSync(inp.fpOut), `${n}`)
                 await assertHeldIntact(h)
             }
 
@@ -497,6 +534,224 @@ describe('WDocx2pdf Word instance isolation', function() {
         await assertNoVisible(iw)
     })
 
+    //holds, 時限案之兩種扣住點: 匯出PDF期間取連結圖, 開檔期間取附加範本
+    let holds = [
+        { no: '⑤', name: '匯出PDF期間', key: 'linkUrl', start: () => startHoldServer(png) },
+        { no: '⑥', name: '開檔期間', key: 'templateUrl', start: () => startGetHoldServer() },
+    ]
+    for (let c of holds) {
+        it(`${c.no}時限於${c.name}到(R-WORD-08, 09, 11): 轉檔器結束自己所起之Word並reject可辨認為逾時之訊息; 他行程之Word不受影響, 原有之輸出檔不變, 不留暫存檔與停用項目, 同一輸入檔隨即可再轉檔`, async function() {
+            this.timeout(240000)
+            let iw = watch.lines.length
+            let h = await startHeldWord(fpStopOf(`held-${c.key}`))
+            let srv = await c.start()
+            let fdT = path.join(fdTmp, `timeout-${c.key}`)
+            let fdT2 = path.join(fdT, 'temp')
+            fs.mkdirSync(fdT2, { recursive: true })
+            let fpIn = genDoc(`timeout-${c.key}/in`, { title: `Word instance timeout ${c.key}`, pages: 2, [c.key]: srv.url })
+            let fpOut = path.join(fdT, 'out.pdf')
+            let convT = (opt) => WDocx2pdf(fpIn, fpOut, { fdTemp: fdT2, ...opt }).then((v) => ({ ok: true, v })).catch((v) => ({ ok: false, v }))
+            fs.writeFileSync(fpOut, 'OLD')
+            try {
+
+                //規格: 經WDocx2pdf者, 時限5秒
+                let p = convT({ timeout: 5000 })
+                assert.strict.deepEqual(true, await untilHold(srv, p), 'conversion ended before Word requested the resource')
+                let mine = newPids().filter((v) => v !== h.pid)
+                assert.strict.deepEqual(1, mine.length, JSON.stringify(mine))
+                let r = await p
+
+                //規格: 拒絕訊息可辨認為逾時, 並寫明Word已結束
+                assert.strict.deepEqual({ ok: false, v: '[E_CONVERT_FAILED] TimeoutError: conversion exceeded 5000 ms (Word instance is terminated)' }, r)
+
+                //規格: 自己之WINWORD不留, 他行程之Word仍在且文件不變
+                assert.strict.deepEqual([], await waitWordGone(mine))
+                await assertHeldIntact(h)
+
+                //規格: 原有之輸出檔不變, 不留暫存檔, 不留停用項目與開檔中之紀錄
+                assert.strict.deepEqual(['in.docx', 'out.pdf', 'temp'], fs.readdirSync(fdT).sort())
+                assert.strict.deepEqual([], fs.readdirSync(fdT2))
+                assert.strict.deepEqual('OLD', fs.readFileSync(fpOut, 'utf8'))
+                assert.strict.deepEqual([], leftAt(fdTmp))
+
+                //規格: 同一輸入檔隨即可再轉檔成功. 經WDocx2pdf者每次複製為不同檔名, 看不出停用項目之影響, 故另直接呼叫轉檔器使Word兩次開同一檔(其第一次之時限亦到)
+                let prog = (await WDocx2pdf.ensureBins())['cv.exe']
+                let srv2 = await c.start()
+                let fpIn2 = genDoc(`timeout-${c.key}/in2`, { title: `Word instance timeout2 ${c.key}`, pages: 2, [c.key]: srv2.url })
+                let fdOut2 = path.join(fdT, 'out2') //匯出中被結束之Word於輸出夾留下mso*.tmp, 由轉檔器清除(R-WORD-11); 直接呼叫轉檔器, 不經WDocx2pdf之專屬輸出夾
+                fs.mkdirSync(fdOut2)
+                let inp2 = { fpIn: fpIn2, fpOut: path.join(fdOut2, 'out2.pdf'), opt: {} }
+                try {
+                    let p2 = runExe(prog, { ...inp2, timeLimit: 5000 })
+                    assert.strict.deepEqual(true, await untilHold(srv2, p2), 'converter ended before Word requested the resource')
+                    let r2 = await p2
+                    assert.strict.deepEqual([1, true, true], [r2.code, /^error: TimeoutError: conversion exceeded 5000 ms\r?$/m.test(r2.out), r2.out.includes('Word instance is terminated')], r2.out)
+                    assert.strict.deepEqual([], leftAt(fdTmp))
+                    assert.strict.deepEqual(['in.docx', 'in2.docx', 'out.pdf', 'out2', 'temp'], fs.readdirSync(fdT).sort())
+                    assert.strict.deepEqual([], fs.readdirSync(fdOut2))
+                    srv2.release()
+                    let r3 = await runExe(prog, inp2)
+                    assert.strict.deepEqual([0, 'success'], [r3.code, r3.out.trim()])
+                    assertPdf(inp2.fpOut, 2)
+                }
+                finally {
+                    await srv2.close()
+                }
+                srv.release()
+                assert.strict.deepEqual({ ok: true, v: 'ok' }, await convT())
+                assertPdf(fpOut, 2)
+                assert.strict.deepEqual([], leftAt(fdTmp))
+                await assertHeldIntact(h)
+            }
+            finally {
+                await srv.close()
+                await h.stop()
+            }
+            assert.strict.deepEqual([], await waitWordGone(newPids()))
+            await assertNoVisible(iw)
+        })
+    }
+
+    it('⑦時限到時而實例內有他行程之文件(R-WORD-10): 不結束該Word, 於訊息寫明, 對方之文件保留而可續用', async function() {
+        this.timeout(240000)
+        let iw = watch.lines.length
+
+        //扣住點有二: 附加範本扣住期間他行程才能連上並開文件, 但扣住逾數秒Word即顯示下載訊息框; 故他行程開妥後即放行範本, 改由連結圖扣住至時限到
+        let srv = await startGetHoldServer()
+        let srv2 = await startHoldServer(png)
+        let b = null
+        let x = []
+        let fdT = path.join(fdTmp, 'timeout-borrowed')
+        fs.mkdirSync(fdT, { recursive: true })
+        try {
+            let p = conv(genDoc('timeout-borrowed-in', { title: 'Word instance timeout borrowed', pages: 1, templateUrl: srv.url, linkUrl: srv2.url }), 'timeout-borrowed', { fdTemp: fdT, timeout: 10000 })
+            assert.strict.deepEqual(true, await untilHold(srv, p), `conversion ended before Word requested the template: ${JSON.stringify(srv.log)}`)
+            x = newPids()
+            assert.strict.deepEqual(1, x.length, JSON.stringify(x))
+            b = startOpenBorrower(fpStopOf('borrower7'), { fp: genDoc('borrower7-doc', { title: 'Word instance borrower7 doc', pages: 1 }) })
+            let { line } = await b.waitLine(/^(OPENED|OPENFAIL|NOATTACH|VISIBLE|EXIT)/)
+            assert.strict.deepEqual('OPENED', line, `${b.lines.join(' / ')} | watch: ${watchNote(iw)}`)
+            srv.release()
+            assert.strict.deepEqual(true, await untilHold(srv2, p), 'conversion ended before Word requested the picture')
+            let r = await p
+
+            //規格: 仍以逾時reject, 訊息寫明保留之理由; 該WINWORD仍在, 不產生輸出檔
+            assert.strict.deepEqual([false, '[E_CONVERT_FAILED] TimeoutError: conversion exceeded 10000 ms (Word instance is kept since 1 document(s) opened by another client)'], [r.ok, r.err], whyFailed(r, iw))
+            assert.strict.deepEqual(x, newPids())
+            assert.strict.deepEqual(false, fs.existsSync(r.fpOut))
+
+            //規格: 放行後對方仍持有其文件(以其文件參考讀得其檔名); 對方用畢以Quit結束該實例
+            srv2.release()
+            await b.stop()
+            assert.strict.deepEqual(true, b.lines.some((v) => /^DOCS \d+ borrower7-doc\.docx$/.test(v)), b.lines.join(' / '))
+            b = null
+        }
+        finally {
+            await srv2.close()
+            if (b) {
+                await b.stop()
+            }
+            await srv.close()
+        }
+        assert.strict.deepEqual([], await waitWordGone(x))
+        assert.strict.deepEqual([], leftAt(fdTmp))
+        await assertNoVisible(iw)
+    })
+
+    it('⑧時限於Word匯出PDF進行中到(R-WORD-08, 11): 結束自己所起之Word並以逾時結束, 不產生輸出檔, 不留Word之暫存檔mso*.tmp; 他行程之Word正開啟同一輸入檔者, 其文件復原紀錄不動', async function() {
+        this.timeout(240000)
+        if (!pyReady()) {
+            console.log('skip [⑧]: python with pywin32 is not available')
+            this.skip()
+        }
+        let iw = watch.lines.length
+
+        //規格⑧: 以轉檔器之python程式載入, 於大檔之匯出開始後始令其到時(時刻由匯出開始推算, 非以整體耗時猜測)
+        let fdS = path.join(fdTmp, 'timeout-saving')
+        let fdSOut = path.join(fdS, 'out')
+        fs.mkdirSync(fdSOut, { recursive: true })
+        let fpIn = genDoc('timeout-saving/in', { title: 'Word instance timeout saving', pages: 1 })
+
+        //他行程之Word唯讀開啟同一輸入檔: 其文件復原紀錄(路徑同, 行程代號不同)於轉檔器清理時須保留
+        let h = await startHeldWord(fpStopOf('held-saving'), { fpRead: fpIn })
+        let rec0 = listRecoveryItems()
+        let r = null
+        try {
+            assert.strict.deepEqual([[Number(h.pid), fpIn]], rec0.map((v) => [v.pid, v.fp]))
+            r = spawnSync('python', ['-I', '-B', path.resolve('./test/tools/saveTimeoutProbe.py'), path.resolve('./srcPython/cv.py'), fpIn, path.join(fdSOut, 'out.pdf')], { encoding: 'utf8', windowsHide: true, timeout: 180000 })
+            assert.strict.deepEqual(rec0, listRecoveryItems(), r.stderr)
+            await assertHeldIntact(h)
+        }
+        finally {
+            await h.stop()
+        }
+        assert.strict.deepEqual(1, r.status, `${r.stdout} ${r.stderr}`)
+        assert.strict.match(r.stdout.trim(), /^error: TimeoutError: conversion exceeded \d+ ms$/)
+
+        //前提: 到時當下確在匯出中, 且輸出夾內有Word使用中之mso*.tmp, 否則本案空過
+        assert.strict.match(r.stderr, /^expired while saving: mso[0-9a-f]+\.tmp\r?$/im)
+        assert.strict.deepEqual(true, r.stderr.includes('Word instance is terminated'), r.stderr)
+        assert.strict.deepEqual(['in.docx', 'out'], fs.readdirSync(fdS).sort())
+        assert.strict.deepEqual([], fs.readdirSync(fdSOut))
+        assert.strict.deepEqual([], leftAt(fdTmp))
+        assert.strict.deepEqual([], await waitWordGone(newPids()))
+        await assertNoVisible(iw)
+    })
+
+    it('⑨兩個真實Word實例於同一刻另存PDF至同一資料夾(R-WORD-15, 10輪): 全部成功且輸出完整, 不殘留WINWORD', async function() {
+        this.timeout(300000)
+        if (!pyReady()) {
+            console.log('skip [⑨]: python with pywin32 is not available')
+            this.skip()
+        }
+        let iw = watch.lines.length
+
+        //本套件匯出PDF量得之自然衝突率為0(見帳本R-WORD-15), 故本案只驗並行之結果, 不能證明重試有效; 重試之邏輯由unit-cv.test.mjs以假物件驗
+        let fdR = path.join(fdTmp, 'save-race')
+        fs.mkdirSync(fdR, { recursive: true })
+        let r = spawnSync('python', ['-I', '-B', path.resolve('./test/tools/saveRaceProbe.py'), path.resolve('./srcPython/cv.py'), genDoc('save-race-src', { title: 'Word instance save race', pages: 2 }), fdR, '10'], { encoding: 'utf8', windowsHide: true, timeout: 240000 })
+        assert.strict.deepEqual(0, r.status, `${r.stdout} ${r.stderr}`)
+        let o = JSON.parse(String(r.stdout).trim().split(/\r?\n/).pop())
+        assert.strict.deepEqual({ saves: 20, failed: [], bad: [], errs: [] }, { saves: o.saves, failed: o.failed, bad: o.bad, errs: o.errs })
+        assert.strict.deepEqual([], await waitWordGone(newPids()))
+        await assertNoVisible(iw)
+    })
+
+    it('⑩不列入最近使用清單(R-WORD-12): 轉檔後Word之各清單皆無輸入複本, 來源與輸出, 原有之項目不被擠掉', async function() {
+        this.timeout(180000)
+        let iw = watch.lines.length
+
+        //mru, Word登錄內名稱含MRU之各機碼之全部檔案項目(只讀)
+        let mru = () => {
+            let out = execFileSync('reg', ['query', 'HKCU\\Software\\Microsoft\\Office\\16.0\\Word', '/s'], { encoding: 'latin1', windowsHide: true, maxBuffer: 64 * 1024 * 1024 })
+            let rs = []
+            let key = ''
+            for (let l of out.split(/\r?\n/)) {
+                if (/^HKEY_/.test(l)) {
+                    key = l
+                }
+                else if (/\\(File|Place|User) MRU/i.test(key) && /REG_SZ/.test(l)) {
+                    rs.push(l.replace(/^\s+\S+ \d+\s+REG_SZ\s+/, '').replace(/^(\[[^\]]*\])+\*?/, ''))
+                }
+            }
+            return rs
+        }
+
+        //檔名取本次獨有之名稱: 清單之項目為路徑(非ASCII字元以系統字碼頁讀出為亂碼, 故以英數之檔名比對)
+        let token = `mru${process.pid}${Date.now()}`
+        let fdM = path.join(fdTmp, token)
+        fs.mkdirSync(fdM, { recursive: true })
+        let fpIn = genDoc(`${token}/in-${token}`, { title: 'Word instance mru', pages: 1 })
+        let pre0 = mru()
+        let r = await WDocx2pdf(fpIn, path.join(fdM, `out-${token}.pdf`), { fdTemp: path.join(fdM, 'temp') })
+        assert.strict.deepEqual('ok', r)
+        assert.strict.deepEqual([], await waitWordGone(newPids())) //清單於Word結束時才寫入登錄
+        let post0 = mru()
+        assert.strict.deepEqual([], post0.filter((v) => v.includes(token)))
+        assert.strict.deepEqual([], pre0.filter((v) => !post0.includes(v)))
+        await assertNoVisible(iw)
+    })
+
 })
 
 
@@ -507,8 +762,8 @@ describe('WDocx2pdf when cv.exe fails internally', function() {
         return
     }
 
-    //規格(排程第410項, R-CONVERT-RESULT-01): cv.exe轉檔例外時(輸入非docx, 損毀docx, Word無法開啟)只於stdout印出錯誤字典且其後仍印success、離開碼為0, execProcess不會reject;
-    //  ①WDocx2pdf須reject字串`[E_CONVERT_FAILED] 原因`, 原因取自Word之診斷(已依系統字碼頁解碼不亂碼, 不回顯輸入或輸出路徑), 不產生輸出檔, 輸出路徑上既有之檔不被改動
+    //規格(排程第410項, R-CONVERT-RESULT-01, 02): cv.exe轉檔失敗時(輸入非docx, 損毀docx, Word無法開啟)於stdout印`error: 原因`而離開碼1;
+    //  ①WDocx2pdf須reject字串`[E_CONVERT_FAILED] 原因`, 原因取自Word之診斷(不亂碼, 不回顯輸入或輸出路徑), 不產生輸出檔, 輸出路徑上既有之檔不被改動
     //  ②失敗後fdTemp內無本次之暫存檔(輸入複本與輸出暫存), 他次呼叫之暫存檔不被動到, fdTemp資料夾本身保留; ③其後正常docx仍resolve 'ok'、輸出為有效PDF、無暫存殘留; ④不殘留WINWORD, 不開啟可見之Word視窗
     //  本組同〈Word instance isolation〉須在無其他Word時執行(有則整組略過並印出原因); 開檔失敗案先起可見視窗看門狗(自動化實例之視窗連續可見達5秒即結束並記錄, 見startVisibleWordWatch)
 
@@ -537,10 +792,10 @@ describe('WDocx2pdf when cv.exe fails internally', function() {
         assert.strict.deepEqual([], await watch.visibleSince(iw))
     }
 
-    //conv, 經WDocx2pdf轉檔並回傳{ ok, v }(v為resolve值或reject值), 不拋錯
-    let conv = async (fpIn, fpOut) => {
+    //conv, 經WDocx2pdf轉檔並回傳{ ok, v }(v為resolve值或reject值), 不拋錯; opt併入設定
+    let conv = async (fpIn, fpOut, opt = {}) => {
         let r = { ok: false, v: null }
-        await WDocx2pdf(fpIn, fpOut, { fdTemp })
+        await WDocx2pdf(fpIn, fpOut, { fdTemp, ...opt })
             .then((v) => {
                 r = { ok: true, v }
             })
@@ -669,7 +924,7 @@ describe('WDocx2pdf when cv.exe fails internally', function() {
         })
     }
 
-    it('removes both temp files also when the converted PDF can not be written to fpOut (read-only fpOut): rejects an Error, keeps the old fpOut, no temp file', async function() {
+    it('removes both temp files also when the converted PDF can not be written to fpOut (read-only fpOut): rejects a string, keeps the old fpOut, no temp file', async function() {
         this.timeout(180000)
         let iw = watch.lines.length
         let fpIn = writeDocx(path.join(fdTmp, 'out-read-only.docx'), { title: 'Word fail out read only', pages: 1 })
@@ -685,10 +940,9 @@ describe('WDocx2pdf when cv.exe fails internally', function() {
             fs.chmodSync(fpOut, 0o666)
         }
 
-        //規格①(R-CONVERT-WRITE-01): 轉檔成功後寫出至fpOut失敗, 此時輸出暫存檔已存在; reject固定訊息之Error(非[E_CONVERT_FAILED]), 既有fpOut維持原內容
+        //規格①(R-CONVERT-WRITE-01): 轉檔成功後寫出至fpOut失敗, 此時輸出暫存檔已存在; reject固定訊息之字串(非[E_CONVERT_FAILED]), 既有fpOut維持原內容
         assert.strict.equal(r.ok, false, `resolved [${r.v}]`)
-        assert.strict.equal(r.v instanceof Error, true, String(r.v))
-        assert.strict.equal(r.v.message, 'failed to write fpOut')
+        assert.strict.equal(r.v, 'failed to write fpOut (code EPERM)')
         assert.strict.equal(fs.readFileSync(fpOut, 'utf8'), 'STALE-OLD-CONTENT')
         assert.strict.deepEqual([], fs.readdirSync(fdOut).filter((v) => v.endsWith('.tmp')))
 
@@ -719,8 +973,8 @@ describe('WDocx2pdf when cv.exe fails internally', function() {
         await assertNoVisible(iw)
     })
 
-    //README〈已知限制〉: 轉檔程式只看得到opt.fdTemp內之暫存檔, 故只有opt.fdTemp之路徑受系統字碼頁限制
-    it('characters outside the system code page: allowed in the paths and names of fpIn and fpOut; in opt.fdTemp they make the conversion fail before Word starts', async function() {
+    //README〈已知限制〉: 路徑不受系統字碼頁限制(轉檔程式只看得到opt.fdTemp內之暫存檔, 故以opt.fdTemp驗其收發)
+    it('characters outside the system code page are allowed in the paths and names of fpIn and fpOut and in opt.fdTemp, and a failure there is still readable', async function() {
         this.timeout(180000)
         let iw = watch.lines.length
         let odd = '简体 한국 é 😀'
@@ -735,23 +989,24 @@ describe('WDocx2pdf when cv.exe fails internally', function() {
         assert.strict.deepEqual([], tempFiles())
         assert.strict.deepEqual([], await waitWordGone(newPids()))
 
-        //opt.fdTemp含此類字元: 固定型態之失敗, 無暫存殘留, 既有之fpOut不變. 轉檔程式改為輸出UTF-8後此段會轉紅, 屆時連同README〈已知限制〉一併改
+        //opt.fdTemp含此類字元: 亦成功
         let fdOdd = path.join(fd, 'temp')
+        fs.rmSync(fpOut)
+        let ro = await conv(fpIn, fpOut, { fdTemp: fdOdd })
+        assert.strict.deepEqual({ ok: true, v: 'ok' }, ro)
+        assert.strict.deepEqual({ isPdf: true, hasEof: true, pages: 2 }, pdfInfo(fpOut))
+        assert.strict.deepEqual([], fs.readdirSync(fdOdd))
+
+        //於該處轉檔失敗者: 原因為Word之診斷而不亂碼, 無暫存殘留, 既有之fpOut不變
         let shaOf = (fp) => crypto.createHash('sha256').update(fs.readFileSync(fp)).digest('hex')
         let shaOut = shaOf(fpOut)
-        let rf = { ok: false, v: null }
-        await WDocx2pdf(fpIn, fpOut, { fdTemp: fdOdd })
-            .then((v) => {
-                rf = { ok: true, v }
-            })
-            .catch((e) => {
-                rf = { ok: false, v: e }
-            })
+        fs.writeFileSync(fpIn, 'this is plain text, not a docx')
+        let rf = await conv(fpIn, fpOut, { fdTemp: fdOdd })
         assert.strict.equal(rf.ok, false, `resolved [${rf.v}]`)
-        assert.strict.equal(/^\[E_CONVERT_FAILED\] '\w+' codec can't encode character/.test(rf.v), true, String(rf.v))
+        assert.strict.equal(rf.v.startsWith(prefix) && rf.v.includes('Microsoft Word') && !rf.v.includes('�'), true, String(rf.v))
         assert.strict.deepEqual([], fs.readdirSync(fdOdd))
         assert.strict.equal(shaOf(fpOut), shaOut)
-        assert.strict.deepEqual([], newPids())
+        assert.strict.deepEqual([], await waitWordGone(newPids()))
         await assertNoVisible(iw)
     })
 

@@ -473,6 +473,8 @@ describe('WDocx2pdf input checks and output write', function() {
                 ['temp.', badName],
                 ['temp ', badName],
                 ['temp./sub', badName],
+                ['a\ud83db/sub', 'invalid opt.fdTemp: must not contain a lone surrogate'],
+                ['a|b/sub', 'invalid opt.fdTemp: must not contain a parent folder name with control characters or <>:"|?*'],
                 ['nul', badName],
                 ['con/sub', badName],
             ]
@@ -585,7 +587,7 @@ describe('WDocx2pdf input checks and output write', function() {
             //規格: README〈入口檢測之訊息〉首欄之每一字樣皆為實際之reject值, 且無漏列
             let text = fs.readFileSync(path.join(import.meta.dirname, '../README.md'), 'utf8').replace(/\r\n/g, '\n')
             let sec = (text.split('### 入口檢測之訊息\n')[1] || '').split(/\n#+ /)[0]
-            let listed = [...sec.matchAll(/^\| `([^`]+)` \|/gm)].map((m) => m[1])
+            let listed = [...sec.matchAll(/^\| `([^`]+)` \|/gm)].map((m) => m[1].replaceAll('\\|', '|')) //表格內之豎線寫為\|
 
             let fpOut = path.join(fdWork, 'o.pdf')
             let fdOut = path.join(fdWork, 'folder.pdf')
@@ -606,11 +608,11 @@ describe('WDocx2pdf input checks and output write', function() {
             for (let v of ['', nul, '  ', blank, path.join(fdWork, 'missing.docx')]) {
                 rs.push(await call(v, fpOut, libre()))
             }
-            for (let v of ['', nul, '  ', blank, `${fpOut}\\`, path.join(fdWork, 'nul', 'o.pdf'), fpIn, fdOut]) {
+            for (let v of ['', nul, path.join(fdWork, 'a\ud83db.pdf'), '  ', blank, `${fpOut}\\`, path.join(fdWork, 'nul', 'o.pdf'), path.join(fdWork, 'a?b', 'o.pdf'), fpIn, fdOut]) {
                 rs.push(await call(fpIn, v, libre()))
             }
             rs.push(await call(fpIn, fpOut, []))
-            for (let v of ['', nul, '  ', blank, 'temp.']) {
+            for (let v of ['', nul, 'a\ud83db', '  ', blank, 'temp.', path.join(fdWork, 'a?b', 'temp')]) {
                 rs.push(await call(fpIn, fpOut, libre({ fdTemp: v })))
             }
             for (let v of ['', nul, '  ', blank, path.join(fdWork, 'missing.exe')]) {
@@ -680,7 +682,7 @@ describe('WDocx2pdf input checks and output write', function() {
             assert.strict.equal(fs.existsSync(fpOut), true)
         })
 
-        it('rejects an Error "failed to write fpOut" and keeps the old fpOut when the new content can not be written (read-only fpOut)', async function() {
+        it('rejects a string "failed to write fpOut (code ...)" and keeps the old fpOut when the new content can not be written (read-only fpOut)', async function() {
             let fpOut = path.join(fdWork, 'o.pdf')
             fs.writeFileSync(fpOut, 'OLD')
             fs.chmodSync(fpOut, 0o444)
@@ -692,9 +694,7 @@ describe('WDocx2pdf input checks and output write', function() {
                 fs.chmodSync(fpOut, 0o666)
             }
             assert.strict.equal(r.ok, false, `resolved [${r.v}]`)
-            assert.strict.equal(r.v instanceof Error, true, String(r.v))
-            assert.strict.equal(r.v.message, 'failed to write fpOut')
-            assert.strict.equal(r.v.code, 'EPERM')
+            assert.strict.equal(r.v, 'failed to write fpOut (code EPERM)')
             assert.strict.equal(fs.readFileSync(fpOut, 'utf8'), 'OLD')
             assert.strict.deepStrictEqual(fs.readdirSync(fdWork).sort(), ['InDoc.docx', 'o.pdf'])
             assert.strict.deepStrictEqual(tempFiles(), [])
@@ -708,8 +708,7 @@ describe('WDocx2pdf input checks and output write', function() {
             assert.strict.equal(r.ok, false, `resolved [${r.v}]`)
             assert.strict.equal(fs.existsSync(fpOut), true, 'the old fpOut was removed')
             assert.strict.equal(fs.readFileSync(fpOut, 'utf8'), 'OLD')
-            assert.strict.equal(r.v instanceof Error, true, String(r.v))
-            assert.strict.equal(r.v.message, 'failed to write fpOut')
+            assert.strict.match(r.v, /^failed to write fpOut \(code E[A-Z]+\)$/)
             assert.strict.equal(fake.runs(), 1)
             assert.strict.deepStrictEqual(fs.readdirSync(fdWork).sort(), ['InDoc.docx', 'o.pdf'])
             assert.strict.deepStrictEqual(tempFiles(), [])
@@ -730,7 +729,7 @@ describe('WDocx2pdf input checks and output write', function() {
             }
             assert.strict.equal(r.ok, false, `resolved [${r.v}]`)
             assert.strict.equal(during, 'OLD')
-            assert.strict.equal(r.v.message, 'failed to write fpOut')
+            assert.strict.match(r.v, /^failed to write fpOut \(code E[A-Z]+\)$/)
             assert.strict.deepStrictEqual(fs.readdirSync(fdWork).sort(), ['InDoc.docx', 'o.pdf'])
         })
 
@@ -739,8 +738,7 @@ describe('WDocx2pdf input checks and output write', function() {
             fs.writeFileSync(fpTempAsFile, 'x')
             let r = await call(fpIn, path.join(fdWork, 'o.pdf'), libre({ fdTemp: fpTempAsFile }))
             assert.strict.equal(r.ok, false)
-            assert.strict.equal(r.v instanceof Error, true, String(r.v))
-            assert.strict.equal(r.v.message, 'failed to create the temp folder')
+            assert.strict.match(r.v, /^failed to create the temp folder \(code E[A-Z]+\)$/)
             assert.strict.equal(fake.runs(), 0)
             assert.strict.equal(fs.readFileSync(fpTempAsFile, 'utf8'), 'x')
             assert.strict.equal(fs.existsSync(path.join(fdWork, 'o.pdf')), false)
@@ -757,9 +755,7 @@ describe('WDocx2pdf input checks and output write', function() {
                 fs.closeSync(h)
             }
             assert.strict.equal(r.ok, false)
-            assert.strict.equal(r.v instanceof Error, true, String(r.v))
-            assert.strict.equal(r.v.message, 'failed to copy the input file to the temp folder')
-            assert.strict.equal(r.v.code, 'EBUSY')
+            assert.strict.equal(r.v, 'failed to copy the input file to the temp folder (code EBUSY)')
             assert.strict.equal(fake.runs(), 0)
             assert.strict.equal(fs.existsSync(fpOut), false)
             assert.strict.deepStrictEqual(tempFiles(), [])
@@ -777,10 +773,8 @@ describe('WDocx2pdf input checks and output write', function() {
             }
             let r = await call(fpGuid, path.join(fdWork, 'o.pdf'), libre({ fdTemp }))
             assert.strict.equal(r.ok, false)
-            assert.strict.equal(r.v instanceof Error, true, String(r.v))
-            assert.strict.equal(/^failed to copy the input file to the temp folder: invalid \w+: must be .+/.test(r.v.message), true, r.v.message)
-            assert.strict.equal(r.v.message.includes('Volume{'), false, r.v.message)
-            assert.strict.equal(r.v.code, undefined)
+            assert.strict.match(r.v, /^failed to copy the input file to the temp folder: invalid \w+: must be .+ \(code UNKNOWN\)$/)
+            assert.strict.equal(r.v.includes('Volume{'), false, r.v)
             assert.strict.equal(fake.runs(), 0)
             assert.strict.deepStrictEqual(tempFiles(), [])
         })

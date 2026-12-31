@@ -8,10 +8,15 @@ import fsIsFile from 'wsemi/src/fsIsFile.mjs'
 
 
 //chkInput, WDocx2pdf之入口檢測(R-INPUT), 內部函數(不入JSDoc): 全部檢查先於任何副作用(建資料夾, 複製, 起程式, 下載), 訊息只含參數名與規則, 不含傳入之值
-//  失敗回傳{ err: 說明字串 }; 通過回傳{ err: '', fpIn, fpOut, mode, fpExeLibreOffice, fdTemp }, 路徑一律於呼叫當下依工作目錄固定為絕對路徑(其後之非同步步驟期間工作目錄改變不影響落點)
-//  順序: ①fpIn ②fpOut之路徑形式 ③fpOut不得為fpIn(先比路徑字串, fpOut已存在者再比檔案身分) ④fpOut若已存在須為一般檔案 ⑤opt(mode寬鬆; fdTemp與fpExeLibreOffice嚴格, 給了而無效即拒)
+//  失敗回傳{ err: 說明字串 }; 通過回傳{ err: '', fpIn, fpOut, mode, timeout, fpExeLibreOffice, fdTemp }, 路徑一律於呼叫當下依工作目錄固定為絕對路徑(其後之非同步步驟期間工作目錄改變不影響落點)
+//  順序: ①fpIn ②fpOut之路徑形式 ③fpOut不得為fpIn(先比路徑字串, fpOut已存在者再比檔案身分) ④fpOut若已存在須為一般檔案 ⑤opt(mode與timeout寬鬆; fdTemp與fpExeLibreOffice嚴格, 給了而無效即拒)
 let fdTempDef = './_convertTempPdf'
 let fpExeLibreOfficeDef = 'C:\\Program Files\\LibreOffice\\program\\soffice.exe'
+
+
+//TIMEOUT_DEFAULT, opt.timeout之預設毫秒(30分鐘); TIMEOUT_MAX, 計時毫秒之上限
+let TIMEOUT_DEFAULT = 1800000
+let TIMEOUT_MAX = 2147483647
 
 
 //msgSame, fpOut為fpIn(同一檔)時之固定訊息
@@ -100,6 +105,9 @@ function chkInput(fpIn, fpOut, opt) {
     //mode, 非預期者視為未給而用預設
     let mode = rd('mode', 'MicrosoftOffice', (x) => x === 'MicrosoftOffice' || x === 'LibreOffice', `one of 'MicrosoftOffice', 'LibreOffice'`, `'MicrosoftOffice'`)
 
+    //timeout, 時限毫秒, 0為不限時, 未給(含null)與無效值取預設
+    let timeout = rd.num('timeout', TIMEOUT_DEFAULT, { min: 0, max: TIMEOUT_MAX }, `a number between 0 and ${TIMEOUT_MAX}`)
+
     //fdTemp與fpExeLibreOffice, 決定寫入位置與執行檔, 給了而無效即拒(不靜默退預設); fpExeLibreOffice僅mode='LibreOffice'使用, 他模式不讀
     let fdTemp = ''
     let fpExeLibreOffice = ''
@@ -110,8 +118,8 @@ function chkInput(fpIn, fpOut, opt) {
         }
         fdTemp = path.resolve(rt.v)
 
-        //winName, 同fpOut: 此類名稱建不出資料夾或複製不進去
-        let msgTemp = chkPath(fdTemp, 'opt.fdTemp', { winName: true })
+        //winName, 同fpOut: 此類名稱建不出資料夾或複製不進去; wellFormed: 含孤立代理碼元之路徑無法原樣交給轉檔程式
+        let msgTemp = chkPath(fdTemp, 'opt.fdTemp', { winName: true, wellFormed: true })
         if (msgTemp !== '') {
             return { err: msgTemp }
         }
@@ -131,9 +139,9 @@ function chkInput(fpIn, fpOut, opt) {
         return { err: err.message }
     }
 
-    return { err: '', fpIn: fpInAbs, fpOut: fpOutAbs, mode, fpExeLibreOffice, fdTemp }
+    return { err: '', fpIn: fpInAbs, fpOut: fpOutAbs, mode, timeout, fpExeLibreOffice, fdTemp }
 }
 
 
-export { getFileId }
+export { getFileId, TIMEOUT_MAX }
 export default chkInput

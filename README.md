@@ -22,7 +22,7 @@ A tool for docx2pdf.
 
 | 名稱 | 參數 | 說明 |
 | --- | --- | --- |
-| WDocx2pdf | fpIn, fpOut, [opt], [opt.fdTemp], [opt.mode], [opt.fpExeLibreOffice] | docx2pdf docx檔轉pdf檔 |
+| WDocx2pdf | fpIn, fpOut, [opt], [opt.fdTemp], [opt.mode], [opt.fpExeLibreOffice], [opt.timeout] | docx2pdf docx檔轉pdf檔 |
 | ensureBins | [opt] | 取得本套件之外部執行檔(cv.exe): 首次使用時下載(或自鏡像取得)並以bin/manifest.json之SHA-256與大小校驗, 之後自快取取得(亦校驗) |
 
 <!-- wpt:api:end -->
@@ -65,7 +65,7 @@ test()
 ```
 
 ## 用法
-前置條件:Windows 且已安裝 Microsoft Word(預設模式);`cv.exe` 於首次轉檔時自動下載,離線部署見〈外部執行檔〉.轉檔時於工作目錄下之 `./_convertTempPdf` 放暫存檔(可用 `opt.fdTemp` 改位置;其路徑所能含之字元有限制,見〈已知限制〉).
+前置條件:Windows 且已安裝 Microsoft Word(預設模式);`cv.exe` 於首次轉檔時自動下載,離線部署見〈外部執行檔〉.轉檔時於工作目錄下之 `./_convertTempPdf` 放暫存檔(可用 `opt.fdTemp` 改位置).一次轉檔之時限預設 30 分鐘,見〈逾時〉.
 
 ```js
 import WDocx2pdf from 'w-docx2pdf'
@@ -90,11 +90,12 @@ test()
 | 參數 | 接受 |
 |---|---|
 | `fpIn` | 非空白字串,指向既存之檔案(連結不算) |
-| `fpOut` | 非空白字串;不以 `/` 或 `\` 結尾,最末段為合法之 Windows 檔名(不為 `.`、`..`,不含 `<>:"\|?*` 與控制字元,非保留裝置名如 `nul.pdf`);固定為絕對路徑後之每一段(含上層資料夾)皆不以點或空白結尾,且不為保留裝置名(如 `nul`、`con`);不得為分享根(`\\主機\分享`)、具名管道(本機與遠端)、裝置命名空間寫法(`\\.\…`),或 `\\?\` 起首而非磁碟或 UNC 者(如磁碟區 GUID);不得為 `fpIn` 或位於 `fpIn` 之下,已存在者亦不得為 `fpIn` 之別名(同一檔);已存在時須為一般檔案(不可為資料夾或連結) |
+| `fpOut` | 非空白字串;不以 `/` 或 `\` 結尾,最末段為合法之 Windows 檔名(不為 `.`、`..`,不含 `<>:"\|?*` 與控制字元,非保留裝置名如 `nul.pdf`);固定為絕對路徑後之每一段(含上層資料夾)皆不以點或空白結尾,且不為保留裝置名(如 `nul`、`con`),上層各段另不含 `<>:"\|?*` 與控制字元;不含孤立之代理碼元;不得為分享根(`\\主機\分享`)、具名管道(本機與遠端)、裝置命名空間寫法(`\\.\…`),或 `\\?\` 起首而非磁碟或 UNC 者(如磁碟區 GUID);不得為 `fpIn` 或位於 `fpIn` 之下,已存在者亦不得為 `fpIn` 之別名(同一檔);已存在時須為一般檔案(不可為資料夾或連結) |
 | `opt` | `undefined`、`null` 或一般物件 |
 | `opt.mode` | `'MicrosoftOffice'`(預設)、`'LibreOffice'`;其他值視為未給 |
-| `opt.fdTemp` | 非空白字串(預設 `'./_convertTempPdf'`);每一段名稱之規則同 `fpOut`(不以點或空白結尾,不為保留裝置名);給了而無效即拒,不改用預設 |
+| `opt.fdTemp` | 非空白字串(預設 `'./_convertTempPdf'`);每一段名稱之規則同 `fpOut`(不以點或空白結尾,不為保留裝置名,上層各段不含 `<>:"\|?*` 與控制字元,不含孤立之代理碼元);可含表情符號、罕用字與各國文字;給了而無效即拒,不改用預設 |
 | `opt.fpExeLibreOffice` | 僅 `mode='LibreOffice'` 時讀取;非空白字串且為既存之檔案(指向檔案之連結亦可);給了而無效即拒,不改用預設 |
+| `opt.timeout` | 一次轉檔之時限毫秒,0 至 2147483647 之數字或數字字串,0 為不限時;其他值(含 `null`)視為未給,用預設 1800000(30 分鐘),見〈逾時〉 |
 
 **`fpOut` 與 `fpIn` 同一檔之判定分兩層**(轉檔成功後之寫出會以 pdf 取代 `fpOut`,為同一檔即毀掉原 docx,故於入口、先於任何副作用拒收):
 
@@ -117,17 +118,21 @@ test()
 | `invalid fpIn: must be an existing file` | `fpIn` 不存在、為資料夾或為連結 |
 | `invalid fpOut: must be a non-empty string` | `fpOut` 非字串或為空字串 |
 | `invalid fpOut: must not contain a NUL character` | `fpOut` 含 NUL 字元 |
+| `invalid fpOut: must not contain a lone surrogate` | `fpOut` 含孤立之代理碼元(表情符號、罕用字等以兩個碼元表示之字元被截去一半),其他程式無法正確開啟此類檔名 |
 | `invalid fpOut: must be a non-blank string` | `fpOut` 為純空白 |
 | `invalid fpOut: must not contain a blank path segment` | `fpOut` 之某一段為純空白(含全形空白) |
 | `invalid fpOut: must be a file path` | `fpOut` 不是可寫入之檔案路徑(以分隔字元結尾、最末段非合法檔名、分享根、具名管道、裝置命名空間、磁碟區 GUID 等) |
+| `invalid fpOut: must not contain a parent folder name with control characters or <>:"\|?*` | `fpOut` 之上層資料夾名稱含這些字元,Windows 上無法建立 |
 | `invalid fpOut: must not contain a name that is reserved on Windows or ends with a dot or space` | `fpOut` 之上層資料夾名稱為保留裝置名,或以點或空白結尾 |
 | `invalid fpOut: must not be fpIn or a path under it` | `fpOut` 為 `fpIn`(含其別名)或位於其下 |
 | `invalid fpOut: must be a file or not exist` | `fpOut` 已存在而為資料夾或連結 |
 | `invalid opt: must be a readable object` | `opt` 非一般物件或無法讀取 |
 | `invalid opt.fdTemp: must be a non-empty string` | `opt.fdTemp` 為空字串 |
 | `invalid opt.fdTemp: must not contain a NUL character` | `opt.fdTemp` 含 NUL 字元 |
+| `invalid opt.fdTemp: must not contain a lone surrogate` | `opt.fdTemp` 含孤立之代理碼元 |
 | `invalid opt.fdTemp: must be a non-blank string` | `opt.fdTemp` 非字串或為純空白 |
 | `invalid opt.fdTemp: must not contain a blank path segment` | `opt.fdTemp` 之某一段為純空白(含全形空白) |
+| `invalid opt.fdTemp: must not contain a parent folder name with control characters or <>:"\|?*` | `opt.fdTemp` 之上層資料夾名稱含這些字元 |
 | `invalid opt.fdTemp: must not contain a name that is reserved on Windows or ends with a dot or space` | `opt.fdTemp` 之任一段為保留裝置名,或以點或空白結尾 |
 | `invalid opt.fpExeLibreOffice: must be a non-empty string` | `opt.fpExeLibreOffice` 為空字串 |
 | `invalid opt.fpExeLibreOffice: must not contain a NUL character` | `opt.fpExeLibreOffice` 含 NUL 字元 |
@@ -137,30 +142,75 @@ test()
 
 ## 轉檔失敗之回報
 
-`WDocx2pdf()` 成功時 resolve `'ok'`;失敗時 reject,型態如下(判斷失敗原因請用字串前綴或 `code`,不要比對完整訊息):
+`WDocx2pdf()` 成功時 resolve `'ok'`;失敗時 reject,皆為字串(判斷失敗原因請比對字串之起首,不要比對完整訊息):
 
-| 情形 | reject 之值 |
+| 情形 | reject 之字串 |
 |---|---|
-| 非 Windows、參數檢測不通過 | 說明字串(全部字樣見〈入口檢測之訊息〉) |
-| `mode='MicrosoftOffice'` 取不到 `cv.exe` | 字串 `[code] 訊息`(code 取自 `ensureBins()`,如 `[E_OFFLINE_MISSING] …`,見〈外部執行檔〉;離線缺檔之字串只含檔名與固定說明,不含路徑與 sha256,放置位置自 `ensureBins()` 之 `err.missing[]` 取得) |
-| 轉檔程式無法執行或離開碼非 0 | `execProcess` 之訊息字串(如 `code[N]:\n...`) |
-| 轉檔失敗(輸入非 docx、docx 損毀、Word 無法開啟等) | 字串 `[E_CONVERT_FAILED] 原因`;`mode='MicrosoftOffice'` 時原因為 Word 之診斷(不回顯輸入或輸出路徑,但 Word 之診斷可能自行含檔名).診斷依系統字碼頁解碼,部分語系之系統可能無法還原而成亂碼;成敗之判定不受影響 |
-| 轉檔程式報成功卻未產生輸出檔(或為空檔) | 字串 `[E_CONVERT_FAILED] output file was not generated or is empty` |
-| 建立 `opt.fdTemp`、複製輸入至其內、寫出至 `fpOut` 失敗 | `Error` 物件,`message` 固定為 `failed to create the temp folder`、`failed to copy the input file to the temp folder`、`failed to write fpOut`;系統錯誤碼(如 `EPERM`、`EBUSY`、`ENOENT`)在 `code`.原因不是系統錯誤而沒有 `code` 者,`message` 於該字樣之後另附 `: ` 與固定之原因 |
+| 非 Windows、參數檢測不通過 | 全部字樣見〈入口檢測之訊息〉 |
+| `mode='MicrosoftOffice'` 取不到 `cv.exe` | `[code] 訊息`(code 取自 `ensureBins()`,如 `[E_OFFLINE_MISSING] …`,見〈外部執行檔〉;離線缺檔時只含檔名與固定說明,不含路徑與 sha256,放置位置自 `ensureBins()` 之 `err.missing[]` 取得) |
+| 轉檔失敗(輸入非 docx、docx 損毀、Word 無法開啟等) | `[E_CONVERT_FAILED] 原因`;`mode='MicrosoftOffice'` 時原因為 Word 之診斷(不回顯輸入或輸出路徑,但 Word 之診斷可能自行含檔名) |
+| 逾 `opt.timeout` | 以 `[E_CONVERT_FAILED] TimeoutError: conversion exceeded <毫秒> ms` 起首,見〈逾時〉 |
+| `mode='MicrosoftOffice'` 之轉檔程式異常結束而沒有報出原因(如被其他程式強制結束) | `[E_CONVERT_FAILED] cv.exe ended abnormally (exit code <離開碼>)` |
+| 轉檔程式報成功卻未產生輸出檔(或為空檔) | `[E_CONVERT_FAILED] output file was not generated or is empty` |
+| 轉檔程式無法啟動;`mode='LibreOffice'` 之離開碼非 0 | 啟動子行程之訊息,如 `spawn[ENOENT]:\n...`、`code[N]:\n...` |
+| 建立 `opt.fdTemp`、複製輸入至其內、寫出至 `fpOut` 失敗 | `failed to create the temp folder (code <錯誤碼>)`、`failed to copy the input file to the temp folder (code <錯誤碼>)`、`failed to write fpOut (code <錯誤碼>)`;錯誤碼為系統錯誤碼(如 `EPERM`、`EBUSY`、`ENOENT`).原因不是系統錯誤者錯誤碼為 `UNKNOWN`,並於固定字樣之後附 `: ` 與固定之原因,如 `failed to write fpOut: <原因> (code UNKNOWN)` |
 
-- 任何失敗皆不產生或覆蓋 `fpOut`(寫出採「同資料夾暫存檔後改名」之原子取代,失敗時既有 `fpOut` 維持原內容);各情形(含失敗)結束前皆清除本次於 `opt.fdTemp` 內之輸入複本、輸出暫存檔與 LibreOffice 之專屬設定檔資料夾(名稱皆以 `docx2pdf_` 起首),不刪 `opt.fdTemp` 資料夾本身,不動他次呼叫之暫存檔.
+- 任何失敗皆不產生或覆蓋 `fpOut`(寫出採「同資料夾暫存檔後改名」之原子取代,失敗時既有 `fpOut` 維持原內容);各情形(含失敗與逾時)結束前皆清除本次於 `opt.fdTemp` 內之輸入複本、輸出暫存與 LibreOffice 之專屬設定檔資料夾(名稱皆以 `docx2pdf_` 起首),不刪 `opt.fdTemp` 資料夾本身,不動他次呼叫之暫存檔.
 - 清除時被其他程式(如防毒軟體)占用者重試數次,每項共約 0.3 秒;仍刪不掉者留在 `opt.fdTemp`,不改變本次之結果(成功仍為 `'ok'`),也不另行通知.輸入複本之內容即為原 docx,有保密需求者請自行管理該資料夾.
 - 同時以同一個 `fpOut` 呼叫多次者各自回報成敗,`fpOut` 為最後完成者之完整內容,不會是兩者混合;要保留每一份者請給不同之 `fpOut`.
 - `fpOut` 之上層資料夾不存在時自動建立.`fpOut` 為唯讀,或正被其他程式開著(如 PDF 閱讀器)時回報 `failed to write fpOut` 而不覆蓋.
 
+## 逾時
+
+`opt.timeout` 為一次轉檔之時限(毫秒),兩種模式皆適用;未給時為 1800000(30 分鐘),給 0 為不限時.自轉檔程式啟動起算,不含首次使用時下載 `cv.exe` 之時間.
+
+到時結束本次所起之轉檔程式(`mode='MicrosoftOffice'` 時含其所起之 Word),`WDocx2pdf()` 以字串 reject;既有之 `fpOut` 不變,暫存項目清除,同一輸入檔可立即再轉檔.使用者或其他程式所開之 Word 不受影響.
+
+| 模式 | reject 之字串(時限為 60000 毫秒時) |
+|---|---|
+| `'MicrosoftOffice'` | `[E_CONVERT_FAILED] TimeoutError: conversion exceeded 60000 ms (Word instance is terminated)` |
+| `'LibreOffice'` | `[E_CONVERT_FAILED] TimeoutError: conversion exceeded 60000 ms` |
+
+判斷是否為逾時,以字串是否以 `[E_CONVERT_FAILED] TimeoutError:` 起首為準.`mode='MicrosoftOffice'` 時,括號內為對本次所起之 Word 之處置:
+
+| 括號內之文字 | 情形 | 使用端之處置 |
+|---|---|---|
+| `Word instance is terminated` | 已結束 | 無須處置 |
+| 沒有括號 | 到時 Word 已自行結束 | 無須處置 |
+| `Word instance is kept since 1 document(s) opened by another client` | 其他程式在同一個 Word 內開了文件,結束會使其未存內容遺失,故保留 | 於該程式關閉其文件後,自工作管理員結束該 Word |
+| `Word instance is kept since …`(其他理由) | 無法確認該 Word 為本次所起,故保留;到時尚未啟動 Word 者亦屬之 | 若有留下之 Word,確認無人使用後自工作管理員結束 |
+| `Word instance can not be terminated`、`Word instance can not be recovered: …` | 結束該 Word 時失敗 | 同上 |
+| `cv.exe did not end by itself and is terminated, its Word instance may be left` | 轉檔程式逾時限 60 秒仍未自行結束,由本套件強制結束(時限加 60 秒不超過計時器之上限 2147483647 毫秒,`opt.timeout` 接近該值者多等之時間較短) | 同上 |
+
+- `cv.exe` 被外部強制結束(如自工作管理員)時,它所起之 Word 可能留在背景,須自工作管理員結束.
+- 轉檔期間強制結束呼叫本套件之 node 行程者,`cv.exe` 仍會轉完或於到時結束其所起之 Word(`opt.timeout` 為 0 時不會到時);但沒有程式清除 `opt.fdTemp` 內本次之暫存項目(含輸入複本),須自行刪除.
+- `mode='LibreOffice'` 之時限以替身程式測試,**未於真機驗證**.
+
 ## 已知限制
 
-- **沒有時限**:轉檔程式不結束時(如 Word 停在等待使用者回應之處),`WDocx2pdf()` 之 Promise 亦不落定,本次之暫存檔也留著.需要時限者請自行以計時器判斷;不要直接強制結束 `cv.exe`,它所開之 Word 會留在背景.
-- **`mode='MicrosoftOffice'` 時,`opt.fdTemp` 之絕對路徑只能含系統字碼頁可表示之字元**(未給 `opt.fdTemp` 時即為工作目錄之路徑).例:繁體中文 Windows(字碼頁 950)可用繁體中文、日文假名與 `€`,而簡體字、韓文、表情符號、`é` 會使轉檔失敗,Word 不會啟動,得 `[E_CONVERT_FAILED] '…' codec can't encode character …`.解法:給純英數之 `opt.fdTemp`,例如 `'C:/temp/docx2pdf'`.`fpIn` 與 `fpOut` 之路徑與檔名不受此限(轉檔程式只看得到 `opt.fdTemp` 內之暫存檔).
+- **`mode='MicrosoftOffice'` 時,`opt.fdTemp` 之絕對路徑至多 223 字元**(本套件於其內放置輸入複本,該檔之完整路徑逾 259 字元時 Word 無法開啟);逾此者轉檔失敗,224 字元時得 `[E_CONVERT_FAILED]` 加 Word 之「找不到您的檔案」,更長者得 `[E_CONVERT_FAILED] Word returned no document and no reason, a common cause is that the full path is too long (Word opens paths of up to 259 characters)`.未給 `opt.fdTemp` 時即為工作目錄之路徑加 `\_convertTempPdf`.`fpIn` 與 `fpOut` 之長度不受此限.
 - **LibreOffice 模式使用本次專屬之設定檔**:每次呼叫於 `opt.fdTemp` 內另建一個使用者設定檔資料夾(`-env:UserInstallation`),結束後刪除,故不與已開啟之 LibreOffice 或同時進行之呼叫互相干擾.LibreOffice 之個人設定(如字型取代表)因此不套用,每次建立設定檔亦需時間.此作法以替身程式測試,**未於真機驗證**.
-- **轉完才失敗之輸出路徑**:`fpOut` 之上層資料夾名稱含 `<>:"|?*` 等字元,或 `fpOut` 之檔名(含副檔名)超過約 225 字元時,入口不擋,於寫出時得 `failed to write fpOut`(寫出時先於同資料夾建立 `<檔名>.<序號>.tmp`,檔名上限為 255 字元).
+- **轉完才失敗之輸出路徑**:`fpOut` 之檔名(含副檔名)超過約 225 字元時,入口不擋,於寫出時得 `failed to write fpOut`(寫出時先於同資料夾建立 `<檔名>.<序號>.tmp`,檔名上限為 255 字元).
 
 ## Breaking changes
+
+### 晚於 1.0.103
+
+| 情形 | 1.0.103 以前 | 晚於 1.0.103 | 使用端怎麼改 |
+|---|---|---|---|
+| 一次轉檔超過 30 分鐘 | 沒有時限,等到轉完 | 預設 30 分鐘到時即 reject 逾時 | 需更久者給較大之 `opt.timeout`,或給 0(不限時) |
+| 轉檔程式不結束(如 Word 停在等待使用者回應之處) | Promise 永不落定,Word 留在背景 | 到時 reject `[E_CONVERT_FAILED] TimeoutError: …`,本次所起之 Word 結束 | 自行以計時器處理者可移除,改用 `opt.timeout` |
+| 建立 `opt.fdTemp`、複製輸入、寫出至 `fpOut` 失敗 | reject `Error` 物件,錯誤碼在 `err.code` | reject 字串 `<訊息> (code <錯誤碼>)` | 讀 `err.message` 者改為直接使用該字串;比對 `err.code` 者改為比對字串所含之 `(code EPERM)` 等 |
+| `cv.exe` 異常結束而沒有報出原因 | reject `code[N]:\n...` | reject `[E_CONVERT_FAILED] cv.exe ended abnormally (exit code N)` | 比對 `code[` 者改為比對 `[E_CONVERT_FAILED]` |
+| `mode='MicrosoftOffice'` 而 `opt.fdTemp`(或工作目錄)之路徑含系統字碼頁以外之字元(如表情符號) | 轉檔失敗 | 可用 | 無須修改;為此改用純英數路徑者可改回 |
+| `fpOut` 之上層資料夾名稱含 `<>:"\|?*` 或控制字元,或 `fpOut` 含孤立之代理碼元 | 照常轉檔,於寫出時失敗(或寫出其他程式無法開啟之檔名) | 呼叫當下即 reject,不轉檔(字樣見〈入口檢測之訊息〉) | 改用一般之名稱 |
+| `opt.fdTemp` 之上層資料夾名稱含上列字元,或 `opt.fdTemp` 含孤立之代理碼元 | reject `failed to create the temp folder` 等 | 呼叫當下即 reject(字樣見〈入口檢測之訊息〉) | 改用一般之名稱 |
+| Word 之診斷含系統字碼頁以外之字元 | 可能為亂碼或以編碼錯誤取代 | 原文 | 無須修改 |
+| 轉檔程式離開碼非 0 或無法啟動 | 於主控台印出 `execProcess catch` | 不印,原因只在 reject 之字串 | 靠主控台輸出查錯者改為記錄 reject 之字串 |
+| 輸入檔之附加範本含巨集 | 未停用 | 一律停用 | 無須修改;docx 本身不含巨集 |
+| 自行執行 `cv.exe`(不經 `WDocx2pdf()`) | 不論成敗離開碼皆為 0,先印輸入參數,失敗時仍印 `success`;輸出為系統字碼頁 | 成功印 `success` 而離開碼 0,失敗印一行 `error: <原因>` 而離開碼 1;不印輸入參數;輸出為 utf-8 | 改以離開碼判定,以 utf-8 讀取 |
+
+成功時之回傳值 `'ok'` 與 pdf 之內容不變.
 
 ### 晚於 1.0.102
 
@@ -204,7 +254,7 @@ test()
 - 環境變數:
   - `W_BIN_CACHE=<資料夾>`:快取改放 `<資料夾>/w-docx2pdf/`(套件所在之 `node_modules` 唯讀時使用,多套件可共用同一資料夾).
   - `W_BIN_MIRROR=<資料夾或 http(s) 網址>`:內網鏡像,先找鏡像再連 GitHub;結構為 `<鏡像>/w-docx2pdf/<sha256>/cv.exe`.鏡像之檔同樣以清單校驗,不符即不用.
-  - `W_BIN_OFFLINE=1`:不連網,只用快取與鏡像;缺檔時錯誤(`E_OFFLINE_MISSING`)之訊息只列缺哪些檔與準備方法(不含 sha256 與路徑);sha256、大小與應放之完整路徑(`cachePath`、有設鏡像時之 `mirrorPath`)見該錯誤之 `err.missing[]`.
+  - `W_BIN_OFFLINE=1`:不連 GitHub,只用快取與鏡像(鏡像為網址時仍會連到該鏡像);缺檔時錯誤(`E_OFFLINE_MISSING`)之訊息只列缺哪些檔與準備方法(不含 sha256 與路徑);sha256、大小與應放之完整路徑(`cachePath`、有設鏡像時之 `mirrorPath`)見該錯誤之 `err.missing[]`.
 - 離線部署:
   1. 在可連網之電腦設 `W_BIN_CACHE=<空資料夾>`,呼叫本套件之 `ensureBins()` 一次(或使用到相關功能一次).
   2. 把該資料夾整個帶到內網電腦,設 `W_BIN_MIRROR=<該資料夾>`(全離線時另設 `W_BIN_OFFLINE=1`).

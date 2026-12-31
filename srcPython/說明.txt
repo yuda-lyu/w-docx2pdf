@@ -21,10 +21,11 @@ opt目前未使用, 可省略; timeLimit為時限毫秒, 自cv.exe啟動起算, 
 9.cv.exe之輸出(stdout與stderr皆為utf-8)
 成功: stdout印一行success, 離開碼0
 失敗: stdout印一行error: <原因>, 離開碼1; fpIn之完整路徑261字元以上者, 原因為Word returned no document and no reason, ...(260字元者為Word之「找不到您的檔案」)
+開檔拋錯而該檔其實已開啟者(實測字級1638點之輸入, Word拋「Word 無法開始事件」而該檔已在其內), 該檔於結果已定之後由cv.exe關閉, 所起之Word照常結束, 原因不變; 他人先前已於同一個Word內開啟同名之文件者不開檔, 原因為a document with the same file name has already been opened in this Word instance by another client, 該文件不動
 逾時: stdout印一行error: TimeoutError: conversion exceeded <毫秒> ms, 離開碼1; 所起之Word由cv.exe結束並清掉其於輸出夾所留之暫存檔(mso<16進位>.tmp), 無法確定可安全結束者予以保留
-stderr另有說明: Word instance is terminated(逾時而已結束Word), Word instance is kept since <理由>(保留Word), <數> resiliency item(s) can not be removed(下條所述之登錄項目清不掉), save retry <次>/5 after <毫秒> ms since SaveAs2 failed with <碼>(另存衝突而重試); 不影響成敗之判定
+stderr另有說明: Word instance is terminated(逾時, 或轉檔後文件關不掉, Word不接受結束或沒有回應, 而由cv.exe結束Word), Word instance is kept since <理由>(保留Word), Word instance can not be terminated與Word instance can not be recovered: <例外類別>(結束Word時失敗), <數> resiliency item(s) can not be removed(下條所述之登錄項目清不掉), save retry <次>/5 after <毫秒> ms since SaveAs2 failed with <碼>(另存衝突而重試); 不影響成敗之判定
 
-10.逾時而結束Word後, 另清除登錄HKCU\Software\Microsoft\Office\<版本>\Word\Resiliency中本次所造成且指向本次之檔者, 他人之項目不動(見sgud規則R-WORD-11)
+10.由cv.exe結束Word後(逾時, 或轉檔後無法正常結束), 另清除登錄HKCU\Software\Microsoft\Office\<版本>\Word\Resiliency中本次所造成且指向本次之檔者, 他人之項目不動(見sgud規則R-WORD-11)
 StartupItems: 開檔期間被結束者所留, 下一個Word啟動時轉為DisabledItems, 此後開該檔即停在對話框
 DocumentRecovery: 已開啟文件而被結束者所留, 使用者下次開啟Word時據以列出可復原之文件
 DocumentRecovery之結構(2026-12-31, Word 16實測18筆皆同): 每份已開啟之文件一個子機碼, 名稱為8位16進位, 其內一個同名之REG_BINARY值. 值之第1至4位元組為4, 第5至8位元組為Word之行程代號, 第9至12位元組為路徑之字數(不含結尾), 第13位元組起為UTF-16LE之完整路徑(大小寫同開檔時所給), 其後為檔名之字數與檔名, 時刻等; 總長為奇數. 整數皆為低位元組在前
